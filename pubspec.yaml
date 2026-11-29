@@ -18,6 +18,10 @@ dependencies:
 
   # Rust core bridge (aerostream_core in rust/)
   flutter_rust_bridge: ^2.7.0
+  # Cargokit glue that compiles rust/aerostream_core into every
+  # platform bundle (native library packaging for the bridge).
+  aerostream_core:
+    path: rust_builder
 
   # Players — libvlc (default) and libmpv, behind one AeroPlayer interface
   vlc_player: ^1.0.0
