@@ -15,9 +15,49 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: cargo check
         working-directory: rust
-        run: cargo check --all-targets
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo check --all-targets 2>&1 | tee /tmp/rustcheck.log || {
+            echo "::error::cargo check failed:$(tail -n 60 /tmp/rustcheck.log | sed 's/$/%0A/' | tr -d '\n')"
+            exit 1
+          }
+
+  # Fast gate: surfaces pub/flutter errors as annotations (our only readable
+  # output channel) within ~3 minutes, and skips the long platform matrix
+  # when dependency resolution is broken.
+  dep-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Flutter version
+        shell: bash
+        run: |
+          echo "::notice::$(flutter --version 2>&1 | sed 's/$/%0A/' | tr -d '\n')"
+      - name: flutter pub get (diagnostic)
+        shell: bash
+        run: |
+          set -o pipefail
+          flutter pub get 2>&1 | tee /tmp/pubget.log || {
+            echo "::error::flutter pub get FAILED:$(tail -n 50 /tmp/pubget.log | sed 's/$/%0A/' | tr -d '\n')"
+            exit 1
+          }
+          echo "::notice::pub get OK"
+      - name: flutter create (diagnostic)
+        shell: bash
+        run: |
+          set -o pipefail
+          flutter create --platforms=android . --project-name aerostream 2>&1 | tee /tmp/create.log || {
+            echo "::error::flutter create FAILED:$(tail -n 50 /tmp/create.log | sed 's/$/%0A/' | tr -d '\n')"
+            exit 1
+          }
+          echo "::notice::flutter create OK"
 
   android:
+    needs: dep-check
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -31,11 +71,31 @@ jobs:
       - name: Rust toolchain
         uses: dtolnay/rust-toolchain@stable
       - name: Generate platform folders (if missing)
-        run: flutter create --platforms=android,ios,windows,macos,linux . --project-name aerostream
-      - run: flutter pub get
+        shell: bash
+        run: |
+          set -o pipefail
+          flutter create --platforms=android . --project-name aerostream 2>&1 | tee /tmp/create.log || {
+            echo "::error::flutter create FAILED:$(tail -n 50 /tmp/create.log | sed 's/$/%0A/' | tr -d '\n')"
+            exit 1
+          }
+      - name: flutter pub get
+        shell: bash
+        run: |
+          set -o pipefail
+          flutter pub get 2>&1 | tee /tmp/pubget.log || {
+            echo "::error::flutter pub get FAILED:$(tail -n 50 /tmp/pubget.log | sed 's/$/%0A/' | tr -d '\n')"
+            exit 1
+          }
       - name: Generate FRB bindings
-        run: dart run flutter_rust_bridge_codegen generate --config-file rust/aerostream_core/flutter_rust_bridge.yaml || true
+        shell: bash
+        run: |
+          set -o pipefail
+          dart run flutter_rust_bridge_codegen generate --config-file rust/aerostream_core/flutter_rust_bridge.yaml 2>&1 | tee /tmp/codegen.log || {
+            echo "::warning::FRB codegen failed (stub bindings will be used):$(tail -n 30 /tmp/codegen.log | sed 's/$/%0A/' | tr -d '\n')"
+            true
+          }
       - name: Require minSdk 26 (vlc_player)
+        shell: bash
         run: |
           if [ -f android/app/build.gradle.kts ]; then
             sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 26/' android/app/build.gradle.kts
@@ -46,16 +106,24 @@ jobs:
             sed -i 's/minSdkVersion [0-9][0-9]*/minSdkVersion 26/' android/app/build.gradle
             grep -n "minSdk" android/app/build.gradle
           else
-            echo "android app gradle file not found" >&2
+            echo "::error::android app gradle file not found — flutter create did not produce it"
             exit 1
           fi
-      - run: flutter build apk --release --split-per-abi
+      - name: flutter build apk
+        shell: bash
+        run: |
+          set -o pipefail
+          flutter build apk --release --split-per-abi 2>&1 | tee /tmp/build.log || {
+            echo "::error::flutter build apk FAILED:$(tail -n 60 /tmp/build.log | sed 's/$/%0A/' | tr -d '\n')"
+            exit 1
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: android-apks
           path: build/app/outputs/flutter-apk/*.apk
 
   ios:
+    needs: dep-check
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -63,15 +131,45 @@ jobs:
         with:
           channel: stable
       - uses: dtolnay/rust-toolchain@stable
-      - run: flutter create --platforms=ios . --project-name aerostream
-      - run: flutter pub get
-      - run: flutter build ios --release --no-codesign
+      - name: flutter create
+        shell: bash
+        run: |
+          set -o pipefail
+          flutter create --platforms=ios . --project-name aerostream 2>&1 | tee /tmp/create.log || {
+            echo "::error::flutter create FAILED:$(tail -n 50 /tmp/create.log | sed 's/$/%0A/' | tr -d '\n')"
+            exit 1
+          }
+      - name: flutter pub get
+        shell: bash
+        run: |
+          set -o pipefail
+          flutter pub get 2>&1 | tee /tmp/pubget.log || {
+            echo "::error::flutter pub get FAILED:$(tail -n 50 /tmp/pubget.log | sed 's/$/%0A/' | tr -d '\n')"
+            exit 1
+          }
+      - name: Generate FRB bindings
+        shell: bash
+        run: |
+          set -o pipefail
+          dart run flutter_rust_bridge_codegen generate --config-file rust/aerostream_core/flutter_rust_bridge.yaml 2>&1 | tee /tmp/codegen.log || {
+            echo "::warning::FRB codegen failed (stub bindings will be used):$(tail -n 30 /tmp/codegen.log | sed 's/$/%0A/' | tr -d '\n')"
+            true
+          }
+      - name: flutter build ios
+        shell: bash
+        run: |
+          set -o pipefail
+          flutter build ios --release --no-codesign 2>&1 | tee /tmp/build.log || {
+            echo "::error::flutter build ios FAILED:$(tail -n 60 /tmp/build.log | sed 's/$/%0A/' | tr -d '\n')"
+            exit 1
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: ios-app
           path: build/ios/iphoneos/*.app
 
   windows:
+    needs: dep-check
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -79,15 +177,45 @@ jobs:
         with:
           channel: stable
       - uses: dtolnay/rust-toolchain@stable
-      - run: flutter create --platforms=windows . --project-name aerostream
-      - run: flutter pub get
-      - run: flutter build windows --release
+      - name: flutter create
+        shell: bash
+        run: |
+          set -o pipefail
+          flutter create --platforms=windows . --project-name aerostream 2>&1 | tee /tmp/create.log || {
+            echo "::error::flutter create FAILED:$(tail -n 50 /tmp/create.log | sed 's/$/%0A/' | tr -d '\n')"
+            exit 1
+          }
+      - name: flutter pub get
+        shell: bash
+        run: |
+          set -o pipefail
+          flutter pub get 2>&1 | tee /tmp/pubget.log || {
+            echo "::error::flutter pub get FAILED:$(tail -n 50 /tmp/pubget.log | sed 's/$/%0A/' | tr -d '\n')"
+            exit 1
+          }
+      - name: Generate FRB bindings
+        shell: bash
+        run: |
+          set -o pipefail
+          dart run flutter_rust_bridge_codegen generate --config-file rust/aerostream_core/flutter_rust_bridge.yaml 2>&1 | tee /tmp/codegen.log || {
+            echo "::warning::FRB codegen failed (stub bindings will be used):$(tail -n 30 /tmp/codegen.log | sed 's/$/%0A/' | tr -d '\n')"
+            true
+          }
+      - name: flutter build windows
+        shell: bash
+        run: |
+          set -o pipefail
+          flutter build windows --release 2>&1 | tee /tmp/build.log || {
+            echo "::error::flutter build windows FAILED:$(tail -n 60 /tmp/build.log | sed 's/$/%0A/' | tr -d '\n')"
+            exit 1
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: windows-app
           path: build/windows/x64/runner/Release/*
 
   macos:
+    needs: dep-check
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -95,29 +223,92 @@ jobs:
         with:
           channel: stable
       - uses: dtolnay/rust-toolchain@stable
-      - run: flutter create --platforms=macos . --project-name aerostream
-      - run: flutter pub get
-      - run: flutter build macos --release
+      - name: flutter create
+        shell: bash
+        run: |
+          set -o pipefail
+          flutter create --platforms=macos . --project-name aerostream 2>&1 | tee /tmp/create.log || {
+            echo "::error::flutter create FAILED:$(tail -n 50 /tmp/create.log | sed 's/$/%0A/' | tr -d '\n')"
+            exit 1
+          }
+      - name: flutter pub get
+        shell: bash
+        run: |
+          set -o pipefail
+          flutter pub get 2>&1 | tee /tmp/pubget.log || {
+            echo "::error::flutter pub get FAILED:$(tail -n 50 /tmp/pubget.log | sed 's/$/%0A/' | tr -d '\n')"
+            exit 1
+          }
+      - name: Generate FRB bindings
+        shell: bash
+        run: |
+          set -o pipefail
+          dart run flutter_rust_bridge_codegen generate --config-file rust/aerostream_core/flutter_rust_bridge.yaml 2>&1 | tee /tmp/codegen.log || {
+            echo "::warning::FRB codegen failed (stub bindings will be used):$(tail -n 30 /tmp/codegen.log | sed 's/$/%0A/' | tr -d '\n')"
+            true
+          }
+      - name: flutter build macos
+        shell: bash
+        run: |
+          set -o pipefail
+          flutter build macos --release 2>&1 | tee /tmp/build.log || {
+            echo "::error::flutter build macos FAILED:$(tail -n 60 /tmp/build.log | sed 's/$/%0A/' | tr -d '\n')"
+            exit 1
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: macos-app
           path: build/macos/Build/Products/Release/*.app
 
   linux:
+    needs: dep-check
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Linux deps
+        shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libsecret-1-dev libvlc-dev libmpv-dev
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libsecret-1-dev libvlc-dev libmpv-dev || {
+            echo "::error::apt dependency install failed"
+            exit 1
+          }
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
       - uses: dtolnay/rust-toolchain@stable
-      - run: flutter create --platforms=linux . --project-name aerostream
-      - run: flutter pub get
-      - run: flutter build linux --release
+      - name: flutter create
+        shell: bash
+        run: |
+          set -o pipefail
+          flutter create --platforms=linux . --project-name aerostream 2>&1 | tee /tmp/create.log || {
+            echo "::error::flutter create FAILED:$(tail -n 50 /tmp/create.log | sed 's/$/%0A/' | tr -d '\n')"
+            exit 1
+          }
+      - name: flutter pub get
+        shell: bash
+        run: |
+          set -o pipefail
+          flutter pub get 2>&1 | tee /tmp/pubget.log || {
+            echo "::error::flutter pub get FAILED:$(tail -n 50 /tmp/pubget.log | sed 's/$/%0A/' | tr -d '\n')"
+            exit 1
+          }
+      - name: Generate FRB bindings
+        shell: bash
+        run: |
+          set -o pipefail
+          dart run flutter_rust_bridge_codegen generate --config-file rust/aerostream_core/flutter_rust_bridge.yaml 2>&1 | tee /tmp/codegen.log || {
+            echo "::warning::FRB codegen failed (stub bindings will be used):$(tail -n 30 /tmp/codegen.log | sed 's/$/%0A/' | tr -d '\n')"
+            true
+          }
+      - name: flutter build linux
+        shell: bash
+        run: |
+          set -o pipefail
+          flutter build linux --release 2>&1 | tee /tmp/build.log || {
+            echo "::error::flutter build linux FAILED:$(tail -n 60 /tmp/build.log | sed 's/$/%0A/' | tr -d '\n')"
+            exit 1
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: linux-app
