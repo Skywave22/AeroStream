@@ -111,7 +111,9 @@ class _DetailsBodyState extends ConsumerState<_DetailsBody> {
                   fit: BoxFit.cover,
                   errorWidget: (_, __, ___) => const ColoredBox(color: AeroColors.surfaceAlt),
                 ),
-                DecoratedBox(decoration: AeroTheme.heroGradient(scheme)),
+                DecoratedBox(
+                  decoration: BoxDecoration(gradient: AeroTheme.heroGradient(scheme)),
+                ),
               ],
             ),
           ),

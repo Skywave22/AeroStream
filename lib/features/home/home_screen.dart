@@ -130,7 +130,9 @@ class _HeroCarousel extends StatelessWidget {
                   fit: BoxFit.cover,
                   errorWidget: (_, __, ___) => const ColoredBox(color: AeroColors.surfaceAlt),
                 ),
-                DecoratedBox(decoration: AeroTheme.heroGradient(scheme)),
+                DecoratedBox(
+                  decoration: BoxDecoration(gradient: AeroTheme.heroGradient(scheme)),
+                ),
                 Positioned(
                   left: 20, right: 20, bottom: 20,
                   child: Column(
