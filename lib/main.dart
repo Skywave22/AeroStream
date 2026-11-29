@@ -5,6 +5,7 @@ import 'package:media_kit/media_kit.dart';
 
 import 'app.dart';
 import 'core/storage/settings_store.dart';
+import 'src/rust/frb_generated.dart' as rust;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();

@@ -1,11 +1,8 @@
 part of 'aero_player.dart';
 
-import 'dart:async';
-
-import 'package:flutter/material.dart';
-import 'package:vlc_player/vlc_player.dart';
-
-/// libvlc engine (default) via `vlc_player`.
+/// libvlc engine (default) via `vlc_player` 1.0.0.
+///
+/// Note: this is a part file — all imports live in `aero_player.dart`.
 class VlcAeroPlayer implements AeroPlayer {
   VlcPlayerController? _controller;
   final _states = StreamController<AeroPlaybackState>.broadcast();
@@ -18,23 +15,21 @@ class VlcAeroPlayer implements AeroPlayer {
 
   @override
   Future<void> init() async {
-    _controller = VlcPlayerController.network(
-      '',
-      hwAcc: HwAcc.full,
-      options: VlcPlayerOptions(),
-    );
-    _controller!.addListener(_onTick);
+    final c = VlcPlayerController();
+    c.addListener(_onTick);
+    _controller = c;
   }
 
   void _onTick() {
     final c = _controller;
     if (c == null) return;
+    final v = c.value;
     _emit(_state.copyWith(
-      isPlaying: c.value.isPlaying,
-      isBuffering: c.value.isBuffering,
-      position: c.value.position,
-      duration: c.value.duration,
-      speed: c.value.playbackSpeed,
+      isPlaying: v.isPlaying,
+      isBuffering: v.isBuffering,
+      position: v.position,
+      duration: v.duration,
+      speed: v.playbackSpeed,
     ));
   }
 
@@ -43,20 +38,38 @@ class VlcAeroPlayer implements AeroPlayer {
     final c = _controller;
     if (c == null) return;
     _emit(_state.copyWith(isBuffering: true));
-    await c.setMediaFromNetwork(url, headers: headers);
-    await c.play();
+    // Pre-attach calls are remembered by the controller (pendingMediaSource)
+    // and applied when the widget attaches; autoPlay covers both paths.
+    await c.setMedia(
+      VlcMediaSource(uri: Uri.parse(url), httpHeaders: headers),
+      autoPlay: true,
+    );
   }
 
   @override
-  Future<void> play() => _controller?.play() ?? Future.value();
+  Future<void> play() async {
+    final c = _controller;
+    if (c != null && c.isAttached) await c.play();
+  }
+
   @override
-  Future<void> pause() => _controller?.pause() ?? Future.value();
+  Future<void> pause() async {
+    final c = _controller;
+    if (c != null && c.isAttached) await c.pause();
+  }
+
   @override
-  Future<void> seek(Duration position) =>
-      _controller?.setTime(position.inMilliseconds) ?? Future.value();
+  Future<void> seek(Duration position) async {
+    final c = _controller;
+    if (c != null && c.isAttached) await c.seekTo(position);
+  }
+
   @override
-  Future<void> setSpeed(double speed) =>
-      _controller?.setPlaybackSpeed(speed) ?? Future.value();
+  Future<void> setSpeed(double speed) async {
+    final c = _controller;
+    if (c != null && c.isAttached) await c.setPlaybackSpeed(speed);
+  }
+
   @override
   Future<void> setQuality(String quality) async {
     // libvlc picks HLS variants automatically; quality is surfaced in UI.
@@ -67,10 +80,13 @@ class VlcAeroPlayer implements AeroPlayer {
   Widget buildView() {
     final c = _controller;
     if (c == null) return const ColoredBox(color: Colors.black);
-    return VlcPlayer(
-      controller: c,
+    return AspectRatio(
       aspectRatio: 16 / 9,
-      placeholder: const Center(child: CircularProgressIndicator()),
+      child: VlcPlayer(
+        controller: c,
+        backgroundColor: Colors.black,
+        fit: VlcVideoFit.contain,
+      ),
     );
   }
 
@@ -79,9 +95,12 @@ class VlcAeroPlayer implements AeroPlayer {
 
   @override
   Future<void> dispose() async {
-    _controller?.removeListener(_onTick);
-    await _controller?.stopRendererScanning();
-    await _controller?.dispose();
+    final c = _controller;
+    if (c != null) {
+      c.removeListener(_onTick);
+      c.dispose(); // vlc_player 1.0.0: void, synchronous
+    }
+    _controller = null;
     await _states.close();
   }
 }

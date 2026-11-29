@@ -1,12 +1,8 @@
 part of 'aero_player.dart';
 
-import 'dart:async';
-
-import 'package:flutter/material.dart';
-import 'package:media_kit/media_kit.dart';
-import 'package:media_kit_video/media_kit_video.dart';
-
 /// libmpv engine via `media_kit` (alternative engine).
+///
+/// Note: this is a part file — all imports live in `aero_player.dart`.
 class MpvAeroPlayer implements AeroPlayer {
   Player? _player;
   VideoController? _video;

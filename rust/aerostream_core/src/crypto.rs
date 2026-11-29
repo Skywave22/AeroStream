@@ -1,5 +1,6 @@
 //! Crypto helpers for plugins (`crypto.decryptAES`, PBKDF2).
 
+use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
 use aes::Aes256;
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use cbc::Decryptor;
@@ -20,9 +21,11 @@ pub fn decrypt_aes_cbc(data_b64: &str, key_b64: &str, iv_b64: &str) -> String {
     if key.len() != 32 || iv.len() != 16 || data.is_empty() {
         return String::new();
     }
-    let cipher = Aes256CbcDec::new_from_slices(&key, &iv);
-    match cipher {
-        Ok(c) => String::from_utf8_lossy(&c.decrypt_padded_vec_mut::<Pkcs7>(&data)).to_string(),
+    match Aes256CbcDec::new_from_slices(&key, &iv) {
+        Ok(c) => c
+            .decrypt_padded_vec_mut::<Pkcs7>(&data)
+            .map(|v| String::from_utf8_lossy(&v).to_string())
+            .unwrap_or_default(),
         Err(_) => String::new(),
     }
 }

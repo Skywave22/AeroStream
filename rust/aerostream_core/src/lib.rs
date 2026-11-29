@@ -10,11 +10,3 @@ pub mod http;
 pub mod m3u8;
 pub mod models;
 pub mod plugin_engine;
-
-use flutter_rust_bridge::for_generated_bindings;
-
-#[allow(non_snake_case)]
-#[flutter_rust_bridge::frb(init)]
-pub fn init_app() {
-    for_generated_bindings!();
-}

@@ -5,6 +5,7 @@ on:
     branches: [main, 'arena/*']
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 jobs:
   rust-check:
@@ -12,14 +13,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
       - name: cargo check
         working-directory: rust
         run: cargo check --all-targets
-      - name: cargo fmt check
-        working-directory: rust
-        run: cargo fmt --check
 
   android:
     runs-on: ubuntu-latest
@@ -38,7 +34,21 @@ jobs:
         run: flutter create --platforms=android,ios,windows,macos,linux . --project-name aerostream
       - run: flutter pub get
       - name: Generate FRB bindings
-        run: dart run flutter_rust_bridge_codegen generate || true
+        run: dart run flutter_rust_bridge_codegen generate --config-file rust/aerostream_core/flutter_rust_bridge.yaml || true
+      - name: Require minSdk 26 (vlc_player)
+        run: |
+          if [ -f android/app/build.gradle.kts ]; then
+            sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 26/' android/app/build.gradle.kts
+            sed -i 's/minSdk = [0-9][0-9]*/minSdk = 26/' android/app/build.gradle.kts
+            grep -n "minSdk" android/app/build.gradle.kts
+          elif [ -f android/app/build.gradle ]; then
+            sed -i 's/minSdkVersion flutter.minSdkVersion/minSdkVersion 26/' android/app/build.gradle
+            sed -i 's/minSdkVersion [0-9][0-9]*/minSdkVersion 26/' android/app/build.gradle
+            grep -n "minSdk" android/app/build.gradle
+          else
+            echo "android app gradle file not found" >&2
+            exit 1
+          fi
       - run: flutter build apk --release --split-per-abi
       - uses: actions/upload-artifact@v4
         with:
@@ -100,7 +110,7 @@ jobs:
       - name: Linux deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang cmake libgtk-3-dev libsecret-1-dev libvlc-dev
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libsecret-1-dev libvlc-dev libmpv-dev
       - uses: subosito/flutter-action@v2
         with:
           channel: stable

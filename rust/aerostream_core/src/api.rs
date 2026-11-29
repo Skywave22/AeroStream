@@ -11,6 +11,12 @@ use crate::http;
 use crate::m3u8;
 use crate::plugin_engine;
 
+/// FRB entrypoint — runs when Dart calls `RustLib.init()`.
+#[flutter_rust_bridge::frb(init)]
+pub fn init_app() {
+    flutter_rust_bridge::setup_default_user_utils();
+}
+
 /// Core version string.
 pub fn core_version() -> String {
     plugin_engine::version()

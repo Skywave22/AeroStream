@@ -1,17 +1,31 @@
 //! QuickJS plugin host — SkyStream Gen-2 compatible JS bridge.
 //!
 //! Each plugin runs in its own QuickJS context with the bridge globals
-//! (`manifest`, `http_get`, `parse_html`, `crypto`, …) and the data classes
-//! (`MultimediaItem`, `Episode`, `StreamResult`, …). Plugin functions are
-//! invoked by name and their `{ success, data }` envelope is returned as JSON.
+//! (`manifest`, `http_get`, `parse_html`, `parseHtml`, `crypto`, timers, …)
+//! and the data classes (`MultimediaItem`, `Episode`, `StreamResult`, …).
+//!
+//! Plugin functions are invoked by name through `__aero_invoke`, which
+//! mirrors SkyStream's `js_engine_worker._invoke` (JSON-array args, a
+//! trailing callback, promise `.then(cb).catch`, first callback wins).
+//! Rust pumps the event loop: drain promise jobs → check
+//! `__aero_result_json` → sleep until the next JS timer → fire due timers,
+//! until a result appears or the deadline passes.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use rquickjs::{Context, Function, Runtime, Value};
 use serde_json::{json, Value as JsonValue};
 
 use crate::models::{PluginManifest, PluginResult};
 
-const BRIDGE_JS: &str = r#"
+/// Bridge runtime installed into every plugin context before `plugin.js`.
+/// Rust-backed helpers (`__aero_*`) are registered first by `PluginHost::new`.
+const BRIDGE_JS: &str = r##"
 (function () {
+  // ── Data classes (SkyStream Gen-2 schemas) ─────────────────────────────
   function assign(target, data) { Object.assign(target, data || {}); return target; }
   globalThis.Actor = class Actor { constructor(d) { assign(this, d); } };
   globalThis.Trailer = class Trailer { constructor(d) { assign(this, d); } };
@@ -35,16 +49,440 @@ const BRIDGE_JS: &str = r#"
       drmKid: d.drmKid || '', drmKey: d.drmKey || '', licenseUrl: d.licenseUrl || ''
     }); }
   };
-  globalThis.btoa = function (s) { return __aero_btoa(s); };
-  globalThis.atob = function (s) { return __aero_atob(s); };
+
+  // ── console (SkyStream forwards to its talker; we no-op) ──────────────
+  var noop = function () {};
+  globalThis.console = { log: noop, info: noop, warn: noop, error: noop, debug: noop };
+
+  // ── manifest (JSON string injected by Rust) ───────────────────────────
+  try { globalThis.manifest = JSON.parse(__aero_manifest_json); }
+  catch (e) { globalThis.manifest = {}; }
+
+  // ── base64 (Rust-backed; utf8 semantics like the mock SDK) ────────────
+  globalThis.btoa = function (s) { return __aero_btoa(String(s)); };
+  globalThis.atob = function (s) { return __aero_atob(String(s)); };
+
+  // ── URL polyfill (ported verbatim from SkyStream js_engine_worker) ────
+  globalThis.URL = class URL {
+    constructor(url, base) {
+      this.href = url;
+      if (base) {
+        if (!url.startsWith('http')) {
+          var b = new URL(base);
+          this.href = url.startsWith('/')
+            ? b.origin + url
+            : b.origin + b.pathname.substring(0, b.pathname.lastIndexOf('/') + 1) + url;
+        }
+      }
+      var m = this.href.match(/^([^:/?#]+:)?(\/\/([^/?#]*))?([^?#]*)?(\?([^#]*))?(#(.*))?/);
+      if (!m) throw new Error("Invalid URL");
+      this.protocol = m[1] || ""; this.host = m[3] || "";
+      this.pathname = m[4] || "/"; this.search = m[5] || ""; this.hash = m[7] || "";
+      var hp = this.host.split(':');
+      this.hostname = hp[0]; this.port = hp[1] || "";
+      this.origin = this.protocol + "//" + this.host;
+    }
+    toString() { return this.href; }
+  };
+
+  // ── header flattening: top-level strings merged with `headers.headers` ─
+  function flattenHeaders(h) {
+    var out = {};
+    if (!h || typeof h !== 'object') return out;
+    var k;
+    for (k in h) {
+      if (k === 'headers') continue;
+      var v = h[k];
+      if (typeof v === 'string' || typeof v === 'number') out[k] = String(v);
+    }
+    if (h.headers && typeof h.headers === 'object') {
+      for (k in h.headers) {
+        var w = h.headers[k];
+        if (typeof w === 'string' || typeof w === 'number') out[k] = String(w);
+      }
+    }
+    return out;
+  }
+
+  function httpError(e) {
+    return { status: 0, statusCode: 0, body: String(e), headers: {} };
+  }
+
+  // ── HTTP (synchronous Rust core wrapped in real Promises) ─────────────
+  globalThis.http_get = function (url, headers, cb) {
+    var res;
+    try {
+      res = JSON.parse(__aero_http_get_sync(String(url), JSON.stringify(flattenHeaders(headers))));
+    } catch (e) { res = httpError(e); }
+    var p = Promise.resolve(res);
+    if (typeof cb === 'function') p = p.then(function (r) { cb(r); return r; });
+    return p;
+  };
+  globalThis.http_post = function (url, headers, body, cb) {
+    // SkyStream style: http_post(url, { body, headers })
+    if ((body === undefined || body === null || body === '') && headers &&
+        typeof headers === 'object' &&
+        (headers.body !== undefined || headers.headers !== undefined)) {
+      body = headers.body;
+      headers = headers.headers;
+    }
+    var res;
+    try {
+      res = JSON.parse(__aero_http_post_sync(
+        String(url), JSON.stringify(flattenHeaders(headers)),
+        body === undefined || body === null ? '' : String(body)));
+    } catch (e) { res = httpError(e); }
+    var p = Promise.resolve(res);
+    if (typeof cb === 'function') p = p.then(function (r) { cb(r); return r; });
+    return p;
+  };
+  globalThis.http_parallel = function (requests) {
+    try {
+      var arr = [];
+      if (requests && typeof requests.length === 'number') {
+        for (var i = 0; i < requests.length; i++) {
+          var r = requests[i] || {};
+          arr.push({
+            method: r.method ? String(r.method) : 'GET',
+            url: String(r.url || ''),
+            headers: flattenHeaders(r.headers),
+            body: r.body === undefined || r.body === null ? '' : String(r.body)
+          });
+        }
+      }
+      return Promise.resolve(JSON.parse(__aero_http_parallel_sync(JSON.stringify(arr))));
+    } catch (e) { return Promise.resolve([]); }
+  };
+
+  // ── HTML: array form (documented `parse_html` bridge global) ──────────
+  globalThis.parse_html = function (html, selector, attr) {
+    try {
+      return Promise.resolve(JSON.parse(__aero_parse_html_sync(
+        String(html == null ? '' : html),
+        String(selector == null ? '' : selector),
+        attr == null ? '' : String(attr))));
+    } catch (e) { return Promise.resolve([]); }
+  };
+
+  // ── HTML: DOM form (SkyStream `parseHtml`), querySelector backed by ────
+  //      Rust/scraper. Nodes carry a document id + DFS index.
+  function __AeroNode(docId, index, data) {
+    this.docId = docId;
+    this.index = index;
+    this.data = data || {};
+    this.textContent = this.data.textContent || '';
+    this.innerHTML = this.data.innerHTML || '';
+    this.outerHTML = this.data.outerHTML || '';
+    this.tagName = this.data.tagName || '';
+  }
+  Object.defineProperty(__AeroNode.prototype, 'className', {
+    get: function () { return (this.data.attributes && this.data.attributes['class']) || ''; }
+  });
+  Object.defineProperty(__AeroNode.prototype, 'body', {
+    get: function () { return this.querySelector('body'); }
+  });
+  __AeroNode.prototype.getAttribute = function (name) {
+    var a = this.data.attributes;
+    if (a && Object.prototype.hasOwnProperty.call(a, String(name))) return a[String(name)];
+    return null;
+  };
+  __AeroNode.prototype.querySelector = function (q) {
+    var res = JSON.parse(__aero_dom_query(String(this.docId), String(this.index), String(q), '0'));
+    return res ? new __AeroNode(this.docId, res.i, res) : null;
+  };
+  __AeroNode.prototype.querySelectorAll = function (q) {
+    var arr = JSON.parse(__aero_dom_query(String(this.docId), String(this.index), String(q), '1'));
+    var out = [];
+    if (arr && typeof arr.length === 'number') {
+      for (var i = 0; i < arr.length; i++) out.push(new __AeroNode(this.docId, arr[i].i, arr[i]));
+    }
+    return out;
+  };
+  globalThis.parseHtml = function (html) {
+    var id = __aero_dom_parse(String(html == null ? '' : html));
+    return Promise.resolve(new __AeroNode(id, -1, {
+      textContent: '', innerHTML: '', outerHTML: '', tagName: '#document', attributes: {}
+    }));
+  };
+
+  // ── crypto (sync like the mock SDK; `await` works too) ────────────────
+  globalThis.crypto = {
+    decryptAES: function (data, key, iv, options) {
+      var mode = (options && options.mode) ? String(options.mode) : 'cbc';
+      return __aero_decrypt_aes(String(data), String(key), String(iv), mode);
+    },
+    pbkdf2: function (password, salt, iterations, keyLength) {
+      return __aero_pbkdf2(String(password), String(salt),
+        String(iterations == null ? 10000 : iterations),
+        String(keyLength == null ? 32 : keyLength));
+    }
+  };
+
+  // ── P.A.C.K.E.R. unpacker (ported from SkyStream js_unpacker.dart) ────
+  function __unbaseFactory(radix) {
+    var alphabet62 = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    var alphabet95 = ' !"#$%&\\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~';
+    var alphabet = null;
+    if (radix > 36) {
+      if (radix < 62) alphabet = alphabet62.substring(0, radix);
+      else if (radix >= 63 && radix <= 94) alphabet = alphabet95.substring(0, radix);
+      else if (radix === 62) alphabet = alphabet62;
+      else if (radix === 95) alphabet = alphabet95;
+    }
+    var dict = null;
+    if (alphabet) {
+      dict = {};
+      for (var i = 0; i < alphabet.length; i++) dict[alphabet.charAt(i)] = i;
+    }
+    return function (str) {
+      if (dict === null) {
+        // Dart int.parse(str, radix:) is strict: every char must be a digit.
+        if (str.length === 0) throw new Error('empty');
+        var n = 0;
+        for (var j = 0; j < str.length; j++) {
+          var c = str.charCodeAt(j);
+          var d = -1;
+          if (c >= 48 && c <= 57) d = c - 48;
+          else if (c >= 97 && c <= 122) d = c - 87;
+          else if (c >= 65 && c <= 90) d = c - 55;
+          if (d < 0 || d >= radix) throw new Error('bad digit');
+          n = n * radix + d;
+        }
+        return n;
+      }
+      var ret = 0;
+      var tmp = str.split('').reverse().join('');
+      for (var k = 0; k < tmp.length; k++) {
+        ret += Math.pow(radix, k) * (dict[tmp.charAt(k)] || 0);
+      }
+      return ret;
+    };
+  }
+  globalThis.getAndUnpack = function (source) {
+    var src = String(source);
+    try {
+      if (!/eval\(function\(p,a,c,k,e,[rd]/.test(src.replace(/ /g, ''))) return src;
+      var m = /\}\s*\('([\s\S]*)',\s*([\s\S]*?),\s*(\d+),\s*'([\s\S]*?)'\.split\('\|'\)/.exec(src);
+      if (!m) return src;
+      var payload = m[1].replace(/\\'/g, "'");
+      var radix = parseInt(m[2], 10); if (isNaN(radix)) radix = 36;
+      var count = parseInt(m[3], 10); if (isNaN(count)) count = 0;
+      var symtab = m[4].split('|');
+      if (symtab.length !== count) return src;
+      var unbase = __unbaseFactory(radix);
+      return payload.replace(/\b[a-zA-Z0-9_]+\b/g, function (word) {
+        var x = unbase(word); // may throw → outer catch → original source
+        if (x >= 0 && x < symtab.length) {
+          var v = symtab[x];
+          if (v != null && v !== '') return v;
+        }
+        return word;
+      });
+    } catch (e) { return src; }
+  };
+
+  // ── captcha stub (no captcha UI yet; mock SDK parity) ─────────────────
+  globalThis.solveCaptcha = function (siteKey, url) {
+    return Promise.resolve('mock_token');
+  };
+
+  // ── settings registration (stored for a future settings UI) ───────────
+  globalThis.registerSettings = function (schema) {
+    globalThis.__aero_settings = schema;
+  };
+
+  // ── timers (Rust pumps these between job drains) ──────────────────────
+  var __timers = {};
+  var __timerSeq = 1;
+  globalThis.setTimeout = function (fn, ms) {
+    var id = __timerSeq++;
+    __timers[id] = { fn: fn, due: Date.now() + (Number(ms) || 0), every: -1 };
+    return id;
+  };
+  globalThis.setInterval = function (fn, ms) {
+    var id = __timerSeq++;
+    var iv = Number(ms) || 0; if (iv < 1) iv = 1;
+    __timers[id] = { fn: fn, due: Date.now() + iv, every: iv };
+    return id;
+  };
+  globalThis.clearTimeout = function (id) { delete __timers[id]; };
+  globalThis.clearInterval = function (id) { delete __timers[id]; };
+  globalThis.__aero_next_timer = function () {
+    var now = Date.now(), best = -1;
+    for (var id in __timers) {
+      var d = __timers[id].due - now;
+      if (d < 0) d = 0;
+      if (best < 0 || d < best) best = d;
+    }
+    return best;
+  };
+  globalThis.__aero_run_timers = function () {
+    var now = Date.now();
+    for (var id in __timers) {
+      var t = __timers[id];
+      if (t.due <= now) {
+        if (t.every < 0) delete __timers[id];
+        else t.due = now + t.every;
+        try { t.fn(); } catch (e) {}
+      }
+    }
+  };
+
+  // ── invoke (mirrors SkyStream js_engine_worker `_invoke`) ─────────────
+  //   fn lookup on globalThis, args = JSON array + trailing cb,
+  //   promise → .then(cb).catch(err), sync non-undefined → cb,
+  //   first dispatch wins. Result lands in __aero_result_json.
+  globalThis.__aero_invoke = function (fnName, argsJson) {
+    var dispatched = false;
+    function dispatch(value) {
+      if (dispatched) return;
+      dispatched = true;
+      try {
+        globalThis.__aero_result_json =
+          JSON.stringify(value === undefined ? null : value);
+      } catch (e) {
+        globalThis.__aero_result_json = JSON.stringify(
+          { success: false, errorCode: 'ENC', message: String(e) });
+      }
+    }
+    function dispatchError(err) {
+      if (dispatched) return;
+      dispatched = true;
+      globalThis.__aero_result_json = JSON.stringify(
+        { success: false, errorCode: 'JS', message: String(err) });
+    }
+    try {
+      var fn = globalThis[fnName];
+      if (typeof fn !== 'function' && fnName.indexOf('.') >= 0) {
+        var parts = fnName.split('.');
+        var target = globalThis;
+        for (var i = 0; i < parts.length; i++) {
+          target = target == null ? undefined : target[parts[i]];
+        }
+        fn = target;
+      }
+      if (typeof fn !== 'function') throw 'Function ' + fnName + ' not found';
+      var args = JSON.parse(argsJson);
+      args.push(dispatch);
+      var res = fn.apply(null, args);
+      if (res && (typeof res.then === 'function' || res instanceof Promise)) {
+        res.then(dispatch, function (err) { dispatchError(err); });
+      } else if (res !== undefined) {
+        dispatch(res);
+      }
+    } catch (e) {
+      dispatchError(e);
+    }
+  };
 })();
-"#;
+"##;
 
 /// A loaded plugin: manifest + JS source + runtime handle.
 pub struct PluginHost {
     pub manifest: PluginManifest,
     runtime: Runtime,
     context: Context,
+}
+
+/// Register one Rust-backed helper on `globals`.
+macro_rules! reg_fn {
+    ($globals:expr, $ctx:expr, $name:expr, $f:expr) => {{
+        let f = Function::new($ctx.clone(), $f).map_err(|e| e.to_string())?;
+        $globals.set($name, f).map_err(|e| e.to_string())?;
+    }};
+}
+
+// ── DOM registry (parseHtml → scraper-backed querySelector) ──────────────
+// Each `parseHtml(html)` call stores a parsed document here; nodes address
+// elements by pre-order DFS index so nested querySelector stays stable.
+
+thread_local! {
+    static DOM_DOCS: RefCell<Vec<(u32, scraper::Html)>> = RefCell::new(Vec::new());
+}
+static DOM_SEQ: AtomicU32 = AtomicU32::new(1);
+
+fn dom_parse(html: &str) -> u32 {
+    let id = DOM_SEQ.fetch_add(1, Ordering::Relaxed);
+    let doc = scraper::Html::parse_document(html);
+    DOM_DOCS.with(|docs| {
+        let mut docs = docs.borrow_mut();
+        if docs.len() >= 8 {
+            docs.remove(0);
+        }
+        docs.push((id, doc));
+    });
+    id
+}
+
+fn node_json(el: scraper::ElementRef<'_>, index: usize) -> JsonValue {
+    let attrs: serde_json::Map<String, JsonValue> = el
+        .value()
+        .attrs()
+        .map(|(k, v)| (k.to_string(), JsonValue::String(v.to_string())))
+        .collect();
+    json!({
+        "i": index,
+        "textContent": el.text().collect::<Vec<_>>().join(""),
+        "innerHTML": el.inner_html(),
+        "outerHTML": el.html(),
+        "tagName": el.value().name().to_uppercase(),
+        "className": el.value().attr("class").unwrap_or(""),
+        "attributes": attrs,
+    })
+}
+
+fn dom_query(doc_id: &str, index: &str, query: &str, multi: &str) -> String {
+    let want_multi = multi == "1";
+    let fail = || if want_multi { "[]".to_string() } else { "null".to_string() };
+    let id: u32 = match doc_id.parse() {
+        Ok(v) => v,
+        Err(_) => return fail(),
+    };
+    let idx: i64 = index.parse().unwrap_or(-1);
+    let sel = match scraper::Selector::parse(query) {
+        Ok(s) => s,
+        Err(_) => return fail(),
+    };
+    DOM_DOCS.with(|docs| {
+        let docs = docs.borrow();
+        let doc = match docs.iter().find(|(i, _)| *i == id) {
+            Some((_, d)) => d,
+            None => return fail(),
+        };
+        let root = doc.root_element();
+        // `descendent_elements` includes the root itself, in document order.
+        let all: Vec<scraper::ElementRef> = root.descendent_elements().collect();
+        let scope = if idx < 0 {
+            None // document level
+        } else {
+            match all.get(idx as usize) {
+                Some(&el) => Some(el),
+                None => return fail(), // stale index — never fall back to root
+            }
+        };
+        let matched: Vec<scraper::ElementRef> = match scope {
+            None => doc.select(&sel).collect(),
+            Some(el) => el.select(&sel).collect(), // descendants only, like the DOM
+        };
+        let index_of = |target: scraper::ElementRef| all.iter().position(|&e| e == target);
+        if want_multi {
+            let mut out = Vec::new();
+            for m in matched {
+                if let Some(i) = index_of(m) {
+                    out.push(node_json(m, i));
+                }
+            }
+            serde_json::to_string(&out).unwrap_or_else(|_| "[]".to_string())
+        } else {
+            for m in matched {
+                if let Some(i) = index_of(m) {
+                    return serde_json::to_string(&node_json(m, i))
+                        .unwrap_or_else(|_| "null".to_string());
+                }
+            }
+            fail()
+        }
+    })
 }
 
 impl PluginHost {
@@ -55,24 +493,79 @@ impl PluginHost {
 
         context.with(|ctx| -> Result<(), String> {
             let globals = ctx.globals();
-            let manifest_js = rquickjs::serde::to_js(&ctx, &manifest).map_err(|e| e.to_string())?;
-            globals.set("manifest", manifest_js).map_err(|e| e.to_string())?;
 
+            // Manifest as a JSON string — parsed by BRIDGE_JS (no rquickjs serde).
+            let manifest_json = serde_json::to_string(&manifest).map_err(|e| e.to_string())?;
             globals
-                .set("__aero_btoa", ctx.function(|s: String| -> String {
-                    use base64::{engine::general_purpose::STANDARD as B64, Engine};
-                    B64.encode(s.as_bytes())
-                }).map_err(|e| e.to_string())?)
+                .set("__aero_manifest_json", manifest_json)
                 .map_err(|e| e.to_string())?;
-            globals
-                .set("__aero_atob", ctx.function(|s: String| -> String {
-                    use base64::{engine::general_purpose::STANDARD as B64, Engine};
-                    String::from_utf8_lossy(&B64.decode(s).unwrap_or_default()).to_string()
-                }).map_err(|e| e.to_string())?)
-                .map_err(|e| e.to_string())?;
+
+            reg_fn!(globals, ctx, "__aero_btoa", |s: String| -> String {
+                use base64::{engine::general_purpose::STANDARD as B64, Engine};
+                B64.encode(s.as_bytes())
+            });
+            reg_fn!(globals, ctx, "__aero_atob", |s: String| -> String {
+                use base64::{engine::general_purpose::STANDARD as B64, Engine};
+                String::from_utf8_lossy(&B64.decode(s.trim()).unwrap_or_default()).to_string()
+            });
+
+            reg_fn!(globals, ctx, "__aero_http_get_sync",
+                |url: String, headers_json: String| -> String {
+                    let headers: HashMap<String, String> =
+                        serde_json::from_str(&headers_json).unwrap_or_default();
+                    let resp = crate::http::block_on(crate::http::http_get(&url, &headers));
+                    serde_json::to_string(&resp).unwrap_or_else(|_| "{}".to_string())
+                });
+            reg_fn!(globals, ctx, "__aero_http_post_sync",
+                |url: String, headers_json: String, body: String| -> String {
+                    let headers: HashMap<String, String> =
+                        serde_json::from_str(&headers_json).unwrap_or_default();
+                    let resp = crate::http::block_on(crate::http::http_post(&url, &headers, &body));
+                    serde_json::to_string(&resp).unwrap_or_else(|_| "{}".to_string())
+                });
+            reg_fn!(globals, ctx, "__aero_http_parallel_sync",
+                |requests_json: String| -> String {
+                    let reqs: Vec<crate::http::ParallelRequest> =
+                        serde_json::from_str(&requests_json).unwrap_or_default();
+                    let resps = crate::http::block_on(crate::http::http_parallel(&reqs));
+                    serde_json::to_string(&resps).unwrap_or_else(|_| "[]".to_string())
+                });
+
+            reg_fn!(globals, ctx, "__aero_parse_html_sync",
+                |html: String, selector: String, attr: String| -> String {
+                    let m = crate::html::parse_html(
+                        &html,
+                        &selector,
+                        if attr.is_empty() { None } else { Some(attr.as_str()) },
+                    );
+                    serde_json::to_string(&m).unwrap_or_else(|_| "[]".to_string())
+                });
+            reg_fn!(globals, ctx, "__aero_dom_parse", |html: String| -> u32 {
+                dom_parse(&html)
+            });
+            reg_fn!(globals, ctx, "__aero_dom_query",
+                |doc_id: String, index: String, query: String, multi: String| -> String {
+                    dom_query(&doc_id, &index, &query, &multi)
+                });
+
+            reg_fn!(globals, ctx, "__aero_decrypt_aes",
+                |data: String, key: String, iv: String, mode: String| -> String {
+                    if !mode.is_empty() && !mode.eq_ignore_ascii_case("cbc") {
+                        return String::new();
+                    }
+                    crate::crypto::decrypt_aes_cbc(&data, &key, &iv)
+                });
+            reg_fn!(globals, ctx, "__aero_pbkdf2",
+                |password: String, salt: String, iterations: String, key_length: String| -> String {
+                    let iters: u32 = iterations.parse().unwrap_or(10_000);
+                    let len: usize = key_length.parse().unwrap_or(32);
+                    crate::crypto::pbkdf2(&password, &salt, iters, len)
+                });
 
             let _: Value = ctx.eval(BRIDGE_JS).map_err(|e| e.to_string())?;
-            let _: Value = ctx.eval(js_source).map_err(|e| format!("plugin load: {e}"))?;
+            let _: Value = ctx
+                .eval(js_source)
+                .map_err(|e| format!("plugin load: {e}"))?;
             Ok(())
         })?;
 
@@ -84,24 +577,83 @@ impl PluginHost {
     pub fn call(&self, function: &str, arg: Option<&str>) -> PluginResult {
         let result = self.context.with(|ctx| -> Result<JsonValue, String> {
             let globals = ctx.globals();
-            let func: Function = globals.get(function).map_err(|e| e.to_string())?;
-            globals.set("__aero_result", Value::new_null(ctx.clone())).map_err(|e| e.to_string())?;
-            let cb_ctx = ctx.clone();
-            let cb = ctx.function(move |v: Value| -> Result<(), String> {
-                let json: JsonValue = rquickjs::serde::from_js(&cb_ctx, v).map_err(|e| e.to_string())?;
-                let js = rquickjs::serde::to_js(&cb_ctx, &json).map_err(|e| e.to_string())?;
-                cb_ctx.globals().set("__aero_result", js).map_err(|e| e.to_string())?;
-                Ok(())
-            }).map_err(|e| e.to_string())?;
-            match arg {
-                Some(a) => { func.call((a, cb)).map_err(|e| e.to_string())?; }
-                None => { func.call((cb,)).map_err(|e| e.to_string())?; }
+            globals
+                .set("__aero_result_json", "")
+                .map_err(|e| e.to_string())?;
+
+            let invoke: Function = globals
+                .get("__aero_invoke")
+                .map_err(|e| e.to_string())?;
+            let args_json = match arg {
+                Some(a) => serde_json::to_string(&vec![a]).map_err(|e| e.to_string())?,
+                None => "[]".to_string(),
+            };
+            let _: Value = invoke
+                .call((function.to_string(), args_json))
+                .map_err(|e| e.to_string())?;
+
+            let deadline = Instant::now() + Duration::from_secs(90);
+            loop {
+                // Drain every pending promise job / microtask.
+                while ctx.execute_pending_job() {}
+
+                let raw: String = globals
+                    .get("__aero_result_json")
+                    .map_err(|e| e.to_string())?;
+                if !raw.is_empty() {
+                    return Ok(serde_json::from_str(&raw)
+                        .map_err(|e| format!("bad plugin result: {e}"))?);
+                }
+
+                let next_fn: Function = globals
+                    .get("__aero_next_timer")
+                    .map_err(|e| e.to_string())?;
+                let delay: f64 = next_fn.call(()).map_err(|e| e.to_string())?;
+                if !(delay >= 0.0) {
+                    // No jobs, no result, no timers: nothing can ever happen.
+                    return Err("plugin finished without invoking callback".into());
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err("plugin call timed out".into());
+                }
+                let sleep_ms = (delay as u64).min(remaining.as_millis() as u64);
+                if sleep_ms > 0 {
+                    std::thread::sleep(Duration::from_millis(sleep_ms));
+                }
+                let run_fn: Function = globals
+                    .get("__aero_run_timers")
+                    .map_err(|e| e.to_string())?;
+                let _: Value = run_fn.call(()).map_err(|e| e.to_string())?;
             }
-            let captured: Value = globals.get("__aero_result").map_err(|e| e.to_string())?;
-            rquickjs::serde::from_js(&ctx, captured).map_err(|e| e.to_string())
         });
+
         match result {
-            Ok(v) => serde_json::from_value(v).unwrap_or_else(|_| PluginResult::err("PARSE", "invalid plugin result")),
+            Ok(v) => {
+                // Plugin error style: { success:false, error:"msg" } → message.
+                let mut v = v;
+                if let Some(obj) = v.as_object_mut() {
+                    if let Some(err) = obj.get("error").cloned() {
+                        if !obj.contains_key("message") {
+                            obj.insert("message".into(), err);
+                        }
+                        obj.remove("error");
+                    }
+                }
+                match serde_json::from_value::<PluginResult>(v.clone()) {
+                    Ok(p) => p,
+                    Err(_) => {
+                        if v.is_null() {
+                            PluginResult::err("JS", "plugin returned no result")
+                        } else if v.get("success").is_some() {
+                            PluginResult::err("PARSE", "invalid plugin result envelope")
+                        } else {
+                            // cb() received raw data instead of an envelope.
+                            PluginResult::ok(v)
+                        }
+                    }
+                }
+            }
             Err(e) => PluginResult::err("RUNTIME", &e),
         }
     }
@@ -144,7 +696,9 @@ pub fn bridge_info() -> JsonValue {
         "core": version(),
         "functions": ["getHome", "search", "load", "loadStreams"],
         "globals": ["manifest", "http_get", "http_post", "http_parallel",
-                    "parse_html", "crypto", "getAndUnpack", "solveCaptcha",
-                    "btoa", "atob", "MultimediaItem", "Episode", "StreamResult"]
+                    "parse_html", "parseHtml", "crypto", "getAndUnpack",
+                    "solveCaptcha", "registerSettings", "setTimeout",
+                    "setInterval", "btoa", "atob", "URL",
+                    "MultimediaItem", "Episode", "StreamResult"]
     })
 }

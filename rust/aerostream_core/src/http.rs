@@ -21,6 +21,22 @@ fn client() -> &'static reqwest::Client {
     })
 }
 
+/// Drive a future to completion on a dedicated multi-thread runtime.
+///
+/// Used by the synchronous plugin-host bridge: FRB runs plain functions on
+/// its thread pool, where there is no tokio context of their own, and
+/// reqwest needs one to do IO.
+pub(crate) fn block_on<F: std::future::Future>(fut: F) -> F::Output {
+    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime")
+    })
+    .block_on(fut)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct HttpResponse {
     pub status: i64,
@@ -28,6 +44,9 @@ pub struct HttpResponse {
     pub status_code: i64,
     pub body: String,
     pub headers: HashMap<String, String>,
+    /// Final URL after redirects (SkyStream parity: `res.finalUrl`).
+    #[serde(rename = "finalUrl", default)]
+    pub final_url: String,
 }
 
 fn to_header_map(headers: &HashMap<String, String>) -> HeaderMap {
@@ -56,18 +75,20 @@ async fn request(
     match builder.send().await {
         Ok(resp) => {
             let status = resp.status().as_u16() as i64;
+            let final_url = resp.url().to_string();
             let mut hdrs = HashMap::new();
             for (k, v) in resp.headers() {
                 hdrs.insert(k.to_string(), v.to_str().unwrap_or("").to_string());
             }
             let body = resp.text().await.unwrap_or_default();
-            HttpResponse { status, status_code: status, body, headers: hdrs }
+            HttpResponse { status, status_code: status, body, headers: hdrs, final_url }
         }
         Err(e) => HttpResponse {
             status: 0,
             status_code: 0,
             body: e.to_string(),
             headers: HashMap::new(),
+            final_url: url.to_string(),
         },
     }
 }

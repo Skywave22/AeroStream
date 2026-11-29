@@ -71,15 +71,30 @@ class PluginEngine {
     String function, [
     String? arg,
   ]) async {
-    final bytes = await File(plugin.skyPath).readAsBytes();
-    final raw = await rust.runPluginFunction(bytes, function, arg);
-    final json = jsonDecode(raw) as Map<String, dynamic>;
-    return PluginResult<dynamic>(
-      success: json['success'] ?? false,
-      data: json['data'],
-      errorCode: json['errorCode'] ?? '',
-      message: json['message'] ?? '',
-    );
+    try {
+      final bytes = await File(plugin.skyPath).readAsBytes();
+      final raw = await rust.runPluginFunction(
+        skyBytes: bytes,
+        function: function,
+        arg: arg,
+      );
+      final json = jsonDecode(raw) as Map<String, dynamic>;
+      return PluginResult<dynamic>(
+        success: json['success'] ?? false,
+        data: json['data'],
+        errorCode: json['errorCode'] ?? '',
+        message: json['message'] ?? '',
+      );
+    } catch (e) {
+      // Stub bindings throw RustCoreUnavailable; malformed JSON also lands
+      // here. Surface a structured error instead of crashing the caller.
+      return PluginResult<dynamic>(
+        success: false,
+        data: null,
+        errorCode: 'BRIDGE',
+        message: '$e',
+      );
+    }
   }
 
   Future<Map<String, List<MultimediaItem>>> getHome(InstalledPlugin plugin) async {
