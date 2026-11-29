@@ -1,4 +1,7 @@
 //! flutter_rust_bridge API surface (called from Dart).
+//!
+//! All functions return JSON strings so the Dart side stays stable across
+//! codegen runs. The generated Dart bindings mirror these signatures 1:1.
 
 use std::collections::HashMap;
 
@@ -6,9 +9,6 @@ use crate::crypto;
 use crate::html;
 use crate::http;
 use crate::m3u8;
-use crate::http::HttpResponse;
-use crate::m3u8::HlsMaster;
-use crate::models::{PluginResult, RepoManifest};
 use crate::plugin_engine;
 
 /// Core version string.
@@ -22,18 +22,24 @@ pub fn bridge_info() -> String {
 }
 
 /// Fetch a URL (used by the app for repo manifests / plugin lists).
-pub async fn fetch_url(url: String, headers: HashMap<String, String>) -> HttpResponse {
-    http::http_get(&url, &headers).await
+/// Returns the HttpResponse as JSON.
+pub async fn fetch_url(url: String, headers: HashMap<String, String>) -> String {
+    let resp = http::http_get(&url, &headers).await;
+    serde_json::to_string(&resp).unwrap_or_else(|_| "{}".to_string())
 }
 
-/// Parse an M3U8 playlist.
-pub fn parse_hls(playlist_url: String, content: String) -> HlsMaster {
-    m3u8::parse_m3u8(&playlist_url, &content)
+/// Parse an M3U8 playlist. Returns HlsMaster as JSON.
+pub fn parse_hls(playlist_url: String, content: String) -> String {
+    let master = m3u8::parse_m3u8(&playlist_url, &content);
+    serde_json::to_string(&master).unwrap_or_else(|_| "{}".to_string())
 }
 
-/// Parse a repo.json document.
-pub fn parse_repo(json: String) -> Result<RepoManifest, String> {
-    serde_json::from_str(&json).map_err(|e| e.to_string())
+/// Parse a repo.json document. Returns RepoManifest as JSON.
+pub fn parse_repo(json: String) -> String {
+    match serde_json::from_str::<crate::models::RepoManifest>(&json) {
+        Ok(repo) => serde_json::to_string(&repo).unwrap_or_else(|_| "{}".to_string()),
+        Err(e) => format!("{{\"error\":\"{}\"}}", e),
+    }
 }
 
 /// AES-256-CBC decrypt (base64 in/out).
@@ -46,16 +52,18 @@ pub fn pbkdf2_key(password: String, salt_b64: String, iterations: u32, key_lengt
     crypto::pbkdf2(&password, &salt_b64, iterations, key_length)
 }
 
-/// `parse_html` bridge.
-pub fn parse_html_bridge(html: String, selector: String, attr: Option<String>) -> Vec<crate::html::HtmlMatch> {
-    html::parse_html(&html, &selector, attr.as_deref())
+/// `parse_html` bridge. Returns HtmlMatch[] as JSON.
+pub fn parse_html_bridge(html: String, selector: String, attr: Option<String>) -> String {
+    let matches = html::parse_html(&html, &selector, attr.as_deref());
+    serde_json::to_string(&matches).unwrap_or_else(|_| "[]".to_string())
 }
 
 /// Run one plugin function inside a fresh host built from `.sky` bytes.
 /// Returns the plugin's `{ success, data }` envelope as JSON.
-pub fn run_plugin_function(sky_bytes: Vec<u8>, function: String, arg: Option<String>) -> PluginResult {
-    match plugin_engine::host_from_sky(&sky_bytes) {
+pub fn run_plugin_function(sky_bytes: Vec<u8>, function: String, arg: Option<String>) -> String {
+    let result = match plugin_engine::host_from_sky(&sky_bytes) {
         Ok(host) => host.call(&function, arg.as_deref()),
-        Err(e) => PluginResult::err("LOAD", &e),
-    }
+        Err(e) => crate::models::PluginResult::err("LOAD", &e),
+    };
+    serde_json::to_string(&result).unwrap_or_else(|_| "{\"success\":false}".to_string())
 }

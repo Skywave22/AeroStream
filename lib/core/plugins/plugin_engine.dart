@@ -3,8 +3,10 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:hive_flutter/hive_flutter.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../../src/rust/api.dart' as rust;
 import 'plugin_models.dart';
 
 /// Installed plugin record (persisted in Hive `plugins` box).
@@ -58,13 +60,8 @@ class InstalledPlugin {
       );
 }
 
-/// Calls plugin JS through the Rust QuickJS host.
-///
-/// The Rust side (`run_plugin_function`) unpacks the `.sky`, injects the
-/// manifest (with the user's selected domain / provider), and returns the
-/// `{ success, data }` envelope as JSON. Until the FRB bindings are
-/// generated (`flutter_rust_bridge_codegen`), this falls back to a clear
-/// "core not built" error so the UI stays usable in pure-Dart contexts.
+/// Calls plugin JS through the Rust QuickJS host
+/// (`run_plugin_function` in `rust/aerostream_core/src/api.rs`).
 class PluginEngine {
   PluginEngine(this._dio);
   final Dio _dio;
@@ -75,14 +72,13 @@ class PluginEngine {
     String? arg,
   ]) async {
     final bytes = await File(plugin.skyPath).readAsBytes();
-    // TODO: replace with generated FRB call once codegen runs:
-    //   final raw = await rust_api.runPluginFunction(
-    //     skyBytes: bytes, function: function, arg: arg);
-    //   final json = jsonDecode(raw);
-    // Until then, surface a structured error instead of crashing.
-    throw UnimplementedError(
-      'Rust core bindings not generated yet. Run: '
-      'flutter_rust_bridge_codegen generate (function=$function, ${bytes.length} bytes)',
+    final raw = await rust.runPluginFunction(bytes, function, arg);
+    final json = jsonDecode(raw) as Map<String, dynamic>;
+    return PluginResult<dynamic>(
+      success: json['success'] ?? false,
+      data: json['data'],
+      errorCode: json['errorCode'] ?? '',
+      message: json['message'] ?? '',
     );
   }
 
@@ -140,5 +136,48 @@ final pluginEngineProvider = Provider<PluginEngine>((ref) {
   return PluginEngine(Dio());
 });
 
-/// Installed plugins (Hive-backed list, refreshed by Extensions screen).
-final installedPluginsProvider = StateProvider<List<InstalledPlugin>>((ref) => const []);
+/// Installed plugins — Hive-persisted (`plugins` box, key `installed`).
+class InstalledPluginsNotifier extends StateNotifier<List<InstalledPlugin>> {
+  InstalledPluginsNotifier() : super(_load());
+
+  static List<InstalledPlugin> _load() {
+    try {
+      final box = Hive.box('plugins');
+      final raw = box.get('installed') as List? ?? const [];
+      return raw
+          .map((e) => InstalledPlugin.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  void _persist() {
+    try {
+      Hive.box('plugins').put('installed', state.map((p) => p.toJson()).toList());
+    } catch (_) {}
+  }
+
+  void add(InstalledPlugin plugin) {
+    state = [...state, plugin];
+    _persist();
+  }
+
+  void setEnabled(String packageName, bool enabled) {
+    state = [
+      for (final p in state)
+        p.manifest.packageName == packageName ? p.copyWith(enabled: enabled) : p,
+    ];
+    _persist();
+  }
+
+  void remove(String packageName) {
+    state = state.where((p) => p.manifest.packageName != packageName).toList();
+    _persist();
+  }
+}
+
+final installedPluginsProvider =
+    StateNotifierProvider<InstalledPluginsNotifier, List<InstalledPlugin>>(
+  (ref) => InstalledPluginsNotifier(),
+);

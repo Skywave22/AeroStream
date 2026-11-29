@@ -12,6 +12,13 @@ Future<void> main() async {
   // libmpv (media_kit) must be initialised before any Player is created.
   MediaKit.ensureInitialized();
 
+  // Rust core (QuickJS plugin host). Falls back gracefully when the native
+  // library is not built (e.g. pure-Dart tests) — plugin calls then surface
+  // a structured error instead of crashing.
+  try {
+    await rust.RustLib.init();
+  } catch (_) {}
+
   await Hive.initFlutter();
   final settingsBox = await Hive.openBox('settings');
   await Hive.openBox('plugins');

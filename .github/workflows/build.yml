@@ -7,6 +7,20 @@ on:
   workflow_dispatch:
 
 jobs:
+  rust-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: cargo check
+        working-directory: rust
+        run: cargo check --all-targets
+      - name: cargo fmt check
+        working-directory: rust
+        run: cargo fmt --check
+
   android:
     runs-on: ubuntu-latest
     steps:

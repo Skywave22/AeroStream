@@ -127,12 +127,9 @@ class _ExtensionsScreenState extends ConsumerState<ExtensionsScreen> {
               title: Text(p.manifest.name),
               subtitle: Text('v${p.manifest.version} · ${p.manifest.baseUrl}'),
               value: p.enabled,
-              onChanged: (v) {
-                final list = ref.read(installedPluginsProvider);
-                ref.read(installedPluginsProvider.notifier).state = [
-                  for (final e in list) e.manifest.packageName == p.manifest.packageName ? e.copyWith(enabled: v) : e,
-                ];
-              },
+              onChanged: (v) => ref
+                  .read(installedPluginsProvider.notifier)
+                  .setEnabled(p.manifest.packageName, v),
             ),
         ],
       ),

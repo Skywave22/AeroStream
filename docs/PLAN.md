@@ -83,7 +83,9 @@ Linux (deb/AppImage/tar.gz). Release workflow publishes on tags.
 
 1. ✅ Foundation: repo, theme, router, Rust core, plugin models, dual-player
    abstraction, CI.
-2. Plugin engine wiring (QuickJS ↔ Dart), repo install/update, home rails.
+2. ✅ Plugin engine wiring (QuickJS ↔ Dart via FRB JSON-string API, stub
+   bindings committed, CI codegen overwrites), repo install/update, home
+   rails, Hive persistence for installed plugins, `cargo check` CI job.
 3. Details + source resolution + player chrome polish.
 4. Search, library, resume, subtitles, tracking (Trakt/Simkl/MAL/AniList).
 5. CloudStream `.cs3` + Stremio addons + Nuvio compatibility layers.

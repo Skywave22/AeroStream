@@ -71,8 +71,8 @@ impl PluginHost {
                 }).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
 
-            ctx.eval(BRIDGE_JS).map_err(|e| e.to_string())?;
-            ctx.eval(js_source).map_err(|e| format!("plugin load: {e}"))?;
+            let _: Value = ctx.eval(BRIDGE_JS).map_err(|e| e.to_string())?;
+            let _: Value = ctx.eval(js_source).map_err(|e| format!("plugin load: {e}"))?;
             Ok(())
         })?;
 
