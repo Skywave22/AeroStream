@@ -1,0 +1,3 @@
+Outfit is licensed under the SIL Open Font License 1.1.
+Place Outfit-Regular/Medium/SemiBold/Bold/ExtraBold/Black.ttf here
+(download from https://github.com/Outfitio/Outfit or Google Fonts).

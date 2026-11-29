@@ -1,0 +1,28 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:hive_flutter/hive_flutter.dart';
+import 'package:media_kit/media_kit.dart';
+
+import 'app.dart';
+import 'core/storage/settings_store.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  // libmpv (media_kit) must be initialised before any Player is created.
+  MediaKit.ensureInitialized();
+
+  await Hive.initFlutter();
+  final settingsBox = await Hive.openBox('settings');
+  await Hive.openBox('plugins');
+  await Hive.openBox('library');
+
+  runApp(
+    ProviderScope(
+      overrides: [
+        settingsStoreProvider.overrideWithValue(SettingsStore(settingsBox)),
+      ],
+      child: const AeroStreamApp(),
+    ),
+  );
+}

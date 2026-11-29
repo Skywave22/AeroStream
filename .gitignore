@@ -1,0 +1,24 @@
+# Flutter / Dart
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+build/
+pubspec.lock
+
+# Rust
+rust/target/
+rust/**/Cargo.lock
+
+# Generated FRB bindings (regenerated in CI)
+lib/src/rust/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/settings.json
+*.iml
+
+# Local secrets
+*.jks
+key.properties

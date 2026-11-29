@@ -1,0 +1,37 @@
+[package]
+name = "aerostream_core"
+version = "1.0.0"
+edition = "2021"
+description = "AeroStream Rust core: QuickJS plugin host, HTTP, HTML, crypto, M3U8"
+license = "GPL-3.0-only"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+flutter_rust_bridge = { version = "2.7", features = ["chrono"] }
+rquickjs = { version = "0.8", features = ["futures", "parallel", "serde"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip", "brotli", "socks"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+scraper = "0.24"
+aes = "0.8"
+cbc = "0.1"
+cipher = "0.4"
+pbkdf2 = "0.12"
+hmac = "0.12"
+sha2 = "0.10"
+base64 = "0.22"
+regex = "1"
+url = "2"
+futures = "0.3"
+thiserror = "2"
+tracing = "0.1"
+zip = "2"
+flate2 = "1"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1

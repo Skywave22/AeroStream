@@ -1,0 +1,3 @@
+[workspace]
+members = ["aerostream_core"]
+resolver = "2"
