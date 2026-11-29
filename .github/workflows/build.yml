@@ -7,6 +7,9 @@ on:
   workflow_dispatch:
   workflow_call:
 
+env:
+  FRB_CODEGEN_VERSION: '2.13.0'
+
 jobs:
   rust-check:
     runs-on: ubuntu-latest
@@ -24,8 +27,8 @@ jobs:
           }
 
   # Fast gate: surfaces pub/flutter errors as annotations (our only readable
-  # output channel) within ~3 minutes, and skips the long platform matrix
-  # when dependency resolution is broken.
+  # output channel) within ~3 minutes, and skips everything downstream when
+  # dependency resolution is broken.
   dep-check:
     runs-on: ubuntu-latest
     steps:
@@ -56,8 +59,53 @@ jobs:
           }
           echo "::notice::flutter create OK"
 
-  android:
+  # flutter_rust_bridge_codegen is a cargo binary (NOT a pub package).
+  # Install once here, generate bindings, share via artifact so the five
+  # platform jobs don't each compile the codegen toolchain.
+  frb-codegen:
     needs: dep-check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install flutter_rust_bridge_codegen
+        shell: bash
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          set -o pipefail
+          cargo install flutter_rust_bridge_codegen --version "$FRB_CODEGEN_VERSION" 2>&1 | tee /tmp/cargoi.log || {
+            echo "::error::cargo install flutter_rust_bridge_codegen failed:$(tail -n 40 /tmp/cargoi.log | sed 's/$/%0A/' | tr -d '\n')"
+            exit 1
+          }
+      - name: flutter pub get
+        shell: bash
+        run: flutter pub get
+      - name: Generate FRB bindings
+        shell: bash
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          set -o pipefail
+          flutter_rust_bridge_codegen generate --config-file rust/aerostream_core/flutter_rust_bridge.yaml 2>&1 | tee /tmp/codegen.log || {
+            echo "::error::FRB codegen FAILED:$(tail -n 80 /tmp/codegen.log | sed 's/$/%0A/' | tr -d '\n')"
+            exit 1
+          }
+          # Safety net: ensure the generated module is compiled into the crate
+          # (missing mod = wire symbols absent = FFI lookup failure at runtime).
+          grep -q "mod frb_generated" rust/aerostream_core/src/lib.rs || echo 'mod frb_generated;' >> rust/aerostream_core/src/lib.rs
+          echo "::notice::codegen OK:$(ls lib/src/rust/ | tr '\n' ' '); mod injected: $(grep -c 'mod frb_generated' rust/aerostream_core/src/lib.rs)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frb-generated
+          path: |
+            lib/src/rust
+            rust/aerostream_core/src/frb_generated.rs
+            rust/aerostream_core/src/lib.rs
+
+  android:
+    needs: [dep-check, frb-codegen]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -86,14 +134,11 @@ jobs:
             echo "::error::flutter pub get FAILED:$(tail -n 50 /tmp/pubget.log | sed 's/$/%0A/' | tr -d '\n')"
             exit 1
           }
-      - name: Generate FRB bindings
-        shell: bash
-        run: |
-          set -o pipefail
-          dart run flutter_rust_bridge_codegen generate --config-file rust/aerostream_core/flutter_rust_bridge.yaml 2>&1 | tee /tmp/codegen.log || {
-            echo "::warning::FRB codegen failed (stub bindings will be used):$(tail -n 30 /tmp/codegen.log | sed 's/$/%0A/' | tr -d '\n')"
-            true
-          }
+      - name: Download FRB bindings
+        uses: actions/download-artifact@v4
+        with:
+          name: frb-generated
+          path: .
       - name: Require minSdk 26 (vlc_player)
         shell: bash
         run: |
@@ -123,7 +168,7 @@ jobs:
           path: build/app/outputs/flutter-apk/*.apk
 
   ios:
-    needs: dep-check
+    needs: [dep-check, frb-codegen]
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -147,14 +192,11 @@ jobs:
             echo "::error::flutter pub get FAILED:$(tail -n 50 /tmp/pubget.log | sed 's/$/%0A/' | tr -d '\n')"
             exit 1
           }
-      - name: Generate FRB bindings
-        shell: bash
-        run: |
-          set -o pipefail
-          dart run flutter_rust_bridge_codegen generate --config-file rust/aerostream_core/flutter_rust_bridge.yaml 2>&1 | tee /tmp/codegen.log || {
-            echo "::warning::FRB codegen failed (stub bindings will be used):$(tail -n 30 /tmp/codegen.log | sed 's/$/%0A/' | tr -d '\n')"
-            true
-          }
+      - name: Download FRB bindings
+        uses: actions/download-artifact@v4
+        with:
+          name: frb-generated
+          path: .
       - name: flutter build ios
         shell: bash
         run: |
@@ -169,7 +211,7 @@ jobs:
           path: build/ios/iphoneos/*.app
 
   windows:
-    needs: dep-check
+    needs: [dep-check, frb-codegen]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -193,14 +235,11 @@ jobs:
             echo "::error::flutter pub get FAILED:$(tail -n 50 /tmp/pubget.log | sed 's/$/%0A/' | tr -d '\n')"
             exit 1
           }
-      - name: Generate FRB bindings
-        shell: bash
-        run: |
-          set -o pipefail
-          dart run flutter_rust_bridge_codegen generate --config-file rust/aerostream_core/flutter_rust_bridge.yaml 2>&1 | tee /tmp/codegen.log || {
-            echo "::warning::FRB codegen failed (stub bindings will be used):$(tail -n 30 /tmp/codegen.log | sed 's/$/%0A/' | tr -d '\n')"
-            true
-          }
+      - name: Download FRB bindings
+        uses: actions/download-artifact@v4
+        with:
+          name: frb-generated
+          path: .
       - name: flutter build windows
         shell: bash
         run: |
@@ -215,7 +254,7 @@ jobs:
           path: build/windows/x64/runner/Release/*
 
   macos:
-    needs: dep-check
+    needs: [dep-check, frb-codegen]
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -239,14 +278,11 @@ jobs:
             echo "::error::flutter pub get FAILED:$(tail -n 50 /tmp/pubget.log | sed 's/$/%0A/' | tr -d '\n')"
             exit 1
           }
-      - name: Generate FRB bindings
-        shell: bash
-        run: |
-          set -o pipefail
-          dart run flutter_rust_bridge_codegen generate --config-file rust/aerostream_core/flutter_rust_bridge.yaml 2>&1 | tee /tmp/codegen.log || {
-            echo "::warning::FRB codegen failed (stub bindings will be used):$(tail -n 30 /tmp/codegen.log | sed 's/$/%0A/' | tr -d '\n')"
-            true
-          }
+      - name: Download FRB bindings
+        uses: actions/download-artifact@v4
+        with:
+          name: frb-generated
+          path: .
       - name: flutter build macos
         shell: bash
         run: |
@@ -261,7 +297,7 @@ jobs:
           path: build/macos/Build/Products/Release/*.app
 
   linux:
-    needs: dep-check
+    needs: [dep-check, frb-codegen]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -293,14 +329,11 @@ jobs:
             echo "::error::flutter pub get FAILED:$(tail -n 50 /tmp/pubget.log | sed 's/$/%0A/' | tr -d '\n')"
             exit 1
           }
-      - name: Generate FRB bindings
-        shell: bash
-        run: |
-          set -o pipefail
-          dart run flutter_rust_bridge_codegen generate --config-file rust/aerostream_core/flutter_rust_bridge.yaml 2>&1 | tee /tmp/codegen.log || {
-            echo "::warning::FRB codegen failed (stub bindings will be used):$(tail -n 30 /tmp/codegen.log | sed 's/$/%0A/' | tr -d '\n')"
-            true
-          }
+      - name: Download FRB bindings
+        uses: actions/download-artifact@v4
+        with:
+          name: frb-generated
+          path: .
       - name: flutter build linux
         shell: bash
         run: |
