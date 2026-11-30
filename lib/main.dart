@@ -23,16 +23,26 @@ Future<void> main() async {
   try {
     await rust.RustLib.init();
   } catch (_) {
-    // iOS/macOS: cargokit force-loads the Rust staticlib into the main
-    // binary, so dlopen-style discovery (lib<stem>.dylib / <stem>.framework)
-    // finds nothing — retry with process-wide symbol lookup. A failed first
-    // attempt leaves no partial state, so init can be retried safely.
+    // CocoaPods can place the force-loaded Rust library in its own framework.
+    // Try its embedded absolute path, then process symbols for static builds.
     if (Platform.isIOS || Platform.isMacOS) {
       try {
+        final executableDir = File(Platform.resolvedExecutable).parent.path;
+        final frameworks = Platform.isMacOS
+            ? '$executableDir/../Frameworks'
+            : '$executableDir/Frameworks';
         await rust.RustLib.init(
-          externalLibrary: ExternalLibrary.process(iKnowHowToUseIt: true),
+          externalLibrary: ExternalLibrary.open(
+            '$frameworks/aerostream_core.framework/aerostream_core',
+          ),
         );
-      } catch (_) {}
+      } catch (_) {
+        try {
+          await rust.RustLib.init(
+            externalLibrary: ExternalLibrary.process(iKnowHowToUseIt: true),
+          );
+        } catch (_) {}
+      }
     }
   }
 

@@ -329,8 +329,11 @@ jobs:
       - name: Verify Rust bridge symbols in application
         shell: bash
         run: |
-          nm -gU build/ios/iphoneos/Runner.app/Runner > /tmp/rust-symbols
-          grep -q 'frb_get_rust_content_hash' /tmp/rust-symbols || { echo "::error::Rust bridge symbol missing from iOS app"; exit 1; }
+          binary=build/ios/iphoneos/Runner.app/Runner
+          framework=build/ios/iphoneos/Runner.app/Frameworks/aerostream_core.framework/aerostream_core
+          if [ -f "$framework" ]; then binary="$framework"; fi
+          nm -gU "$binary" > /tmp/rust-symbols
+          grep -q 'frb_get_rust_content_hash' /tmp/rust-symbols || { echo "::error::Rust bridge symbol missing from iOS app and framework"; exit 1; }
       - uses: actions/upload-artifact@v4
         with:
           name: ios-app
@@ -422,9 +425,11 @@ jobs:
       - name: Verify Rust bridge symbols in application
         shell: bash
         run: |
-          binary=$(find build/macos/Build/Products/Release -path '*.app/Contents/MacOS/*' -type f | head -1)
+          app=$(find build/macos/Build/Products/Release -maxdepth 1 -name '*.app' -type d | head -1)
+          binary="$app/Contents/Frameworks/aerostream_core.framework/aerostream_core"
+          if [ ! -f "$binary" ]; then binary=$(find "$app/Contents/MacOS" -type f | head -1); fi
           nm -gU "$binary" > /tmp/rust-symbols
-          grep -q 'frb_get_rust_content_hash' /tmp/rust-symbols || { echo "::error::Rust bridge symbol missing from macOS app"; exit 1; }
+          grep -q 'frb_get_rust_content_hash' /tmp/rust-symbols || { echo "::error::Rust bridge symbol missing from macOS app and framework"; find "$app/Contents/Frameworks" -maxdepth 2 -type d; exit 1; }
       - uses: actions/upload-artifact@v4
         with:
           name: macos-app
