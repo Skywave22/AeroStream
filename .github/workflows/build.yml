@@ -147,6 +147,47 @@ jobs:
             rust/aerostream_core/src/frb_generated.rs
             rust/aerostream_core/src/lib.rs
 
+  native-integration:
+    needs: frb-codegen
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install libclang
+        run: sudo apt-get update && sudo apt-get install -y libclang-dev
+      - name: flutter pub get
+        run: flutter pub get
+      - uses: actions/download-artifact@v4
+        with:
+          name: frb-generated
+          path: .
+      - name: Compile generated native bridge
+        working-directory: rust
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo build -p aerostream_core --lib 2>&1 | tee /tmp/native-build.log || {
+            echo "::error::native bridge build failed:$(tail -n 50 /tmp/native-build.log | sed 's/$/%0A/' | tr -d '\n')"
+            exit 1
+          }
+      - name: Fetch pinned packaged plugin
+        run: curl --fail --location --retry 3 -o /tmp/skystream-yts.sky https://raw.githubusercontent.com/akashdh11/skystream-plugins/6cf3f29a5cb1057e1bd14e618a9783907a49907e/dist/dev.akash.stars.yts.sky
+      - name: Test generated bindings and packaged plugin
+        shell: bash
+        env:
+          AERO_NATIVE_TEST: '1'
+          AERO_TEST_YTS_SKY: /tmp/skystream-yts.sky
+          FRB_DART_LOAD_EXTERNAL_LIBRARY_NATIVE_LIB_DIR: rust/target/debug
+        run: |
+          set -o pipefail
+          flutter test test/native_plugin_bridge_test.dart 2>&1 | tee /tmp/native-test.log || {
+            echo "::error::native plugin integration failed:$(tail -n 60 /tmp/native-test.log | sed 's/$/%0A/' | tr -d '\n')"
+            exit 1
+          }
+
   android:
     needs: [dep-check, frb-codegen]
     runs-on: ubuntu-latest
