@@ -270,6 +270,19 @@ jobs:
             echo "::error::flutter build apk FAILED:$(tail -n 60 /tmp/build.log | sed 's/$/%0A/' | tr -d '\n')"
             exit 1
           }
+      - name: Verify bridge symbols in APKs
+        shell: bash
+        run: |
+          set -e
+          for apk in build/app/outputs/flutter-apk/*.apk; do
+            lib=$(unzip -Z1 "$apk" | grep '/libaerostream_core.so$' | head -1)
+            if [ -z "$lib" ]; then echo "::error::Rust library missing from $apk"; exit 1; fi
+            unzip -p "$apk" "$lib" > /tmp/aerostream_core.so
+            readelf --dyn-syms --wide /tmp/aerostream_core.so > /tmp/rust-symbols
+            if ! grep -q 'frb_get_rust_content_hash' /tmp/rust-symbols; then
+              echo "::error::Rust bridge symbol missing from $apk"; exit 1
+            fi
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: android-apks
@@ -313,6 +326,11 @@ jobs:
             echo "::error::flutter build ios FAILED:$(tail -n 60 /tmp/build.log | sed 's/$/%0A/' | tr -d '\n')"
             exit 1
           }
+      - name: Verify Rust bridge symbols in application
+        shell: bash
+        run: |
+          nm -gU build/ios/iphoneos/Runner.app/Runner > /tmp/rust-symbols
+          grep -q 'frb_get_rust_content_hash' /tmp/rust-symbols || { echo "::error::Rust bridge symbol missing from iOS app"; exit 1; }
       - uses: actions/upload-artifact@v4
         with:
           name: ios-app
@@ -401,6 +419,12 @@ jobs:
             echo "::error::flutter build macos FAILED:$(tail -n 60 /tmp/build.log | sed 's/$/%0A/' | tr -d '\n')"
             exit 1
           }
+      - name: Verify Rust bridge symbols in application
+        shell: bash
+        run: |
+          binary=$(find build/macos/Build/Products/Release -path '*.app/Contents/MacOS/*' -type f | head -1)
+          nm -gU "$binary" > /tmp/rust-symbols
+          grep -q 'frb_get_rust_content_hash' /tmp/rust-symbols || { echo "::error::Rust bridge symbol missing from macOS app"; exit 1; }
       - uses: actions/upload-artifact@v4
         with:
           name: macos-app
@@ -452,6 +476,10 @@ jobs:
             echo "::error::flutter build linux FAILED:$(tail -n 60 /tmp/build.log | sed 's/$/%0A/' | tr -d '\n')"
             exit 1
           }
+      - name: Verify bundled Rust bridge symbols
+        run: |
+          readelf --dyn-syms --wide build/linux/x64/release/bundle/lib/libaerostream_core.so > /tmp/rust-symbols
+          grep -q 'frb_get_rust_content_hash' /tmp/rust-symbols || { echo "::error::Rust bridge symbol missing from Linux bundle"; exit 1; }
       - uses: actions/upload-artifact@v4
         with:
           name: linux-app
