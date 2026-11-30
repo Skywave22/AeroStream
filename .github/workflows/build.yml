@@ -60,6 +60,25 @@ jobs:
             exit 1
           }
           echo "::notice::flutter create OK"
+      # Fails only on analyzer errors; infos/warnings stay visible but green.
+      - name: flutter analyze
+        shell: bash
+        run: |
+          set -o pipefail
+          flutter analyze --no-fatal-infos --no-fatal-warnings 2>&1 | tee /tmp/analyze.log || {
+            echo "::error::flutter analyze FAILED:$(tail -n 60 /tmp/analyze.log | sed 's/$/%0A/' | tr -d '\n')"
+            exit 1
+          }
+          echo "::notice::analyze OK"
+      - name: flutter test
+        shell: bash
+        run: |
+          set -o pipefail
+          flutter test 2>&1 | tee /tmp/test.log || {
+            echo "::error::flutter test FAILED:$(tail -n 60 /tmp/test.log | sed 's/$/%0A/' | tr -d '\n')"
+            exit 1
+          }
+          echo "::notice::test OK"
 
   # flutter_rust_bridge_codegen is a cargo binary (NOT a pub package).
   # Install once here, generate bindings, share via artifact so the five
