@@ -174,12 +174,18 @@ jobs:
             exit 1
           }
       - name: Fetch pinned packaged plugin
-        run: curl --fail --location --retry 3 -o /tmp/skystream-yts.sky https://raw.githubusercontent.com/akashdh11/skystream-plugins/6cf3f29a5cb1057e1bd14e618a9783907a49907e/dist/dev.akash.stars.yts.sky
+        run: |
+          curl --fail --location --retry 3 -o /tmp/skystream-yts.sky https://raw.githubusercontent.com/akashdh11/skystream-plugins/6cf3f29a5cb1057e1bd14e618a9783907a49907e/dist/dev.akash.stars.yts.sky
+          mkdir -p /tmp/aero-fixtures
+          for name in 4khd hdhub4u moviesdrive; do
+            curl --fail --location --retry 3 -o /tmp/aero-fixtures/$name.sky "https://raw.githubusercontent.com/akashdh11/skystream-plugins/6cf3f29a5cb1057e1bd14e618a9783907a49907e/dist/dev.akash.stars.$name.sky"
+          done
       - name: Test generated bindings and packaged plugin
         shell: bash
         env:
           AERO_NATIVE_TEST: '1'
           AERO_TEST_YTS_SKY: /tmp/skystream-yts.sky
+          AERO_FIXTURE_DIR: /tmp/aero-fixtures
           FRB_DART_LOAD_EXTERNAL_LIBRARY_NATIVE_LIB_DIR: rust/target/debug
         run: |
           set -o pipefail
