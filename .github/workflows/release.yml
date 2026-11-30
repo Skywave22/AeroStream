@@ -3,6 +3,14 @@ name: Release
 on:
   push:
     tags: ['v*']
+  # Allows re-publishing a release for an existing tag without retagging
+  # (e.g. after a transient failure such as GitHub secondary rate limits).
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to publish a release for'
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -17,8 +25,34 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+      # gh CLI with an explicit retry loop instead of a release action:
+        # transient GitHub secondary rate limits (429) killed single-shot
+        # publish attempts before; 8 tries × 90s backoff rides them out.
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: artifacts/**/*
-          generate_release_notes: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          mapfile -t files < <(find artifacts -type f | sort)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::error::no artifact files found under artifacts/"
+            exit 1
+          fi
+          echo "publishing ${#files[@]} files for tag $TAG"
+          for attempt in $(seq 1 8); do
+            if ! gh release view "$TAG" >/dev/null 2>&1; then
+              if ! gh release create "$TAG" --verify-tag --generate-notes; then
+                echo "attempt $attempt: release create failed; backing off"
+                sleep 90
+                continue
+              fi
+            fi
+            if gh release upload "$TAG" "${files[@]}" --clobber; then
+              echo "::notice::release $TAG published (attempt $attempt)"
+              exit 0
+            fi
+            echo "attempt $attempt: release upload failed; backing off"
+            sleep 90
+          done
+          echo "::error::failed to publish release $TAG after 8 attempts"
+          exit 1
