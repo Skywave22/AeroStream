@@ -185,6 +185,8 @@ jobs:
             echo "::error::flutter create FAILED:$(tail -n 50 /tmp/create.log | sed 's/$/%0A/' | tr -d '\n')"
             exit 1
           }
+      - name: Enable release Internet access
+        run: python3 tool/configure_platform_network.py android
       - name: flutter pub get
         shell: bash
         run: |
@@ -329,6 +331,8 @@ jobs:
             echo "::error::flutter create FAILED:$(tail -n 50 /tmp/create.log | sed 's/$/%0A/' | tr -d '\n')"
             exit 1
           }
+      - name: Enable outgoing network access
+        run: python3 tool/configure_platform_network.py macos
       - name: flutter pub get
         shell: bash
         run: |
