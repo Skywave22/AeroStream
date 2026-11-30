@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:aerostream/core/plugins/plugin_engine.dart';
 import 'package:aerostream/core/plugins/plugin_models.dart';
 import 'package:aerostream/features/home/home_screen.dart';
@@ -6,6 +8,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hive_flutter/hive_flutter.dart';
 
 class FakeEngine extends PluginEngine {
   FakeEngine() : super(Dio());
@@ -31,6 +34,21 @@ InstalledPluginsNotifier plugins() {
 }
 
 void main() {
+  test('installed plugins and selection persist across notifier recreation', () async {
+    final dir = await Directory.systemTemp.createTemp('aerostream-test-');
+    Hive.init(dir.path);
+    await Hive.openBox('plugins');
+    try {
+      final installed = InstalledPluginsNotifier();
+      installed.add(InstalledPlugin(manifest: const PluginManifest(packageName: 'one', name: 'One'), skyPath: '/plugin.sky', repoUrl: 'repo'));
+      SelectedProviderNotifier().select('one');
+      expect(InstalledPluginsNotifier().state.single.manifest.name, 'One');
+      expect(SelectedProviderNotifier().state, 'one');
+    } finally {
+      await Hive.close();
+      await dir.delete(recursive: true);
+    }
+  });
   testWidgets('Home loads only the selected provider', (tester) async {
     final engine = FakeEngine();
     await tester.pumpWidget(ProviderScope(overrides: [

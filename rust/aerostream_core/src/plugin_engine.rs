@@ -777,6 +777,26 @@ mod tests {
         assert!(!host.call("getHome", None).success);
     }
 
+    #[test]
+    fn dom_queries_are_scoped_to_the_element() {
+        let host = PluginHost::new(manifest(String::new()), r#"
+          async function getHome(cb) {
+            const doc = await parseHtml('<div class="card"><a href="/movie"><span>One</span></a></div><div class="card"><a href="/two">Two</a></div>');
+            const cards = doc.querySelectorAll('.card');
+            cb({success:true, data:cards.map(card => ({
+              title:card.querySelector('a').textContent,
+              url:card.querySelector('a').getAttribute('href')
+            }))});
+          }
+        "#).unwrap();
+        let result = host.call("getHome", None);
+        assert!(result.success, "{}", result.message);
+        let data = result.data.unwrap();
+        assert_eq!(data[0]["title"], "One");
+        assert_eq!(data[0]["url"], "/movie");
+        assert_eq!(data[1]["title"], "Two");
+    }
+
     /// CI downloads the official release archive pinned to a commit. All HTTP
     /// responses are local fixtures; no third-party site is contacted.
     #[test]
