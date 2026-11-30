@@ -401,6 +401,34 @@ thread_local! {
 }
 static DOM_SEQ: AtomicU32 = AtomicU32::new(1);
 
+// QuickJS invokes these synchronous HTTP bridges on the calling thread.
+// Retain only a few host/status summaries, never URLs, headers, or bodies.
+thread_local! {
+    static HTTP_FAILURES: RefCell<Vec<String>> = RefCell::new(Vec::new());
+}
+fn record_http_failure(response: &crate::http::HttpResponse) {
+    let challenged = response.body.contains("cf-chl-") || response.body.contains("challenge-platform/");
+    if response.status != 0 && response.status < 400 && !challenged { return; }
+    let host = url::Url::parse(&response.final_url).ok()
+        .and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_else(|| "provider".into());
+    let detail = if challenged { "security challenge".to_owned() }
+        else if response.status == 0 { "connection failed or timed out".to_owned() }
+        else { format!("HTTP {}", response.status) };
+    HTTP_FAILURES.with(|failures| {
+        let mut failures = failures.borrow_mut();
+        let entry = format!("{host}: {detail}");
+        if failures.len() < 4 && !failures.contains(&entry) { failures.push(entry); }
+    });
+}
+fn empty_plugin_data(data: &JsonValue) -> bool {
+    match data {
+        JsonValue::Null => true,
+        JsonValue::Array(items) => items.is_empty(),
+        JsonValue::Object(sections) => sections.is_empty() || sections.values().all(|v| v.as_array().is_some_and(|items| items.is_empty())),
+        _ => false,
+    }
+}
+
 fn dom_parse(html: &str) -> u32 {
     let id = DOM_SEQ.fetch_add(1, Ordering::Relaxed);
     let doc = scraper::Html::parse_document(html);
@@ -514,6 +542,7 @@ impl PluginHost {
                     let headers: HashMap<String, String> =
                         serde_json::from_str(&headers_json).unwrap_or_default();
                     let resp = crate::http::block_on(crate::http::http_get(&url, &headers));
+                    record_http_failure(&resp);
                     serde_json::to_string(&resp).unwrap_or_else(|_| "{}".to_string())
                 });
             reg_fn!(globals, ctx, "__aero_http_post_sync",
@@ -521,6 +550,7 @@ impl PluginHost {
                     let headers: HashMap<String, String> =
                         serde_json::from_str(&headers_json).unwrap_or_default();
                     let resp = crate::http::block_on(crate::http::http_post(&url, &headers, &body));
+                    record_http_failure(&resp);
                     serde_json::to_string(&resp).unwrap_or_else(|_| "{}".to_string())
                 });
             reg_fn!(globals, ctx, "__aero_http_parallel_sync",
@@ -528,6 +558,7 @@ impl PluginHost {
                     let reqs: Vec<crate::http::ParallelRequest> =
                         serde_json::from_str(&requests_json).unwrap_or_default();
                     let resps = crate::http::block_on(crate::http::http_parallel(&reqs));
+                    for resp in &resps { record_http_failure(resp); }
                     serde_json::to_string(&resps).unwrap_or_else(|_| "[]".to_string())
                 });
 
@@ -562,7 +593,13 @@ impl PluginHost {
                     crate::crypto::pbkdf2(&password, &salt, iters, len)
                 });
 
-            let _: Value = ctx.eval(BRIDGE_JS).map_err(|e| e.to_string())?;
+            let describe_error = |e: rquickjs::Error| {
+                if matches!(e, rquickjs::Error::Exception) {
+                    ctx.catch().as_exception().and_then(|ex| ex.message())
+                        .unwrap_or_else(|| "JavaScript exception".to_owned())
+                } else { e.to_string() }
+            };
+            let _: Value = ctx.eval(BRIDGE_JS).map_err(&describe_error)?;
             // Capture classic top-level function/const exports as well as plugins
             // which explicitly assign globalThis (as current SkyStream plugins do).
             let wrapped = format!(r#"(function() {{
@@ -574,7 +611,7 @@ impl PluginHost {
   loadStreams: typeof loadStreams !== 'undefined' ? loadStreams : globalThis.loadStreams
 }})) if (typeof fn === 'function') globalThis[name] = fn;
 }})();"#);
-            let _: Value = ctx.eval(wrapped).map_err(|e| format!("plugin load: {e}"))?;
+            let _: Value = ctx.eval(wrapped).map_err(|e| format!("plugin load: {}", describe_error(e)))?;
             Ok(())
         })?;
 
@@ -584,6 +621,7 @@ impl PluginHost {
     /// Call `getHome` / `search` / `load` / `loadStreams` and return the
     /// parsed envelope. `arg` is the query/url for search/load/loadStreams.
     pub fn call(&self, function: &str, arg: Option<&str>) -> PluginResult {
+        HTTP_FAILURES.with(|failures| failures.borrow_mut().clear());
         let result = self.context.with(|ctx| -> Result<JsonValue, String> {
             let globals = ctx.globals();
             globals
@@ -637,7 +675,7 @@ impl PluginHost {
             }
         });
 
-        match result {
+        let parsed = match result {
             Ok(v) => {
                 // Plugin error style: { success:false, error:"msg" } → message.
                 let mut v = v;
@@ -664,7 +702,19 @@ impl PluginHost {
                 }
             }
             Err(e) => PluginResult::err("RUNTIME", &e),
+        };
+        // Many providers swallow HTTP errors and return a successful empty
+        // result. Show the reason rather than pretending nothing went wrong.
+        if parsed.success && matches!(function, "getHome" | "search" | "loadStreams")
+            && parsed.data.as_ref().is_none_or(empty_plugin_data) {
+            let failures = HTTP_FAILURES.with(|f| f.borrow().join("; "));
+            if !failures.is_empty() {
+                return PluginResult::err("NETWORK", &format!(
+                    "The provider returned no content after network failures ({failures}). Check your connection, provider availability, or site restrictions, then retry."
+                ));
+            }
         }
+        parsed
     }
 }
 
@@ -795,6 +845,30 @@ mod tests {
         assert_eq!(data[0]["title"], "One");
         assert_eq!(data[0]["url"], "/movie");
         assert_eq!(data[1]["title"], "Two");
+    }
+
+    #[test]
+    fn empty_results_report_hidden_http_failures_without_masking_content() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0; 8192];
+                let _ = stream.read(&mut request).unwrap();
+                write!(stream, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            }
+        });
+        let host = PluginHost::new(manifest(base), r#"
+          async function getHome(cb) { await http_get(manifest.baseUrl); cb({success:true, data:{}}); }
+          async function search(q, cb) { await http_get(manifest.baseUrl); cb({success:true, data:[{title:'OK',url:'ok'}]}); }
+        "#).unwrap();
+        let empty = host.call("getHome", None);
+        assert!(!empty.success);
+        assert_eq!(empty.error_code, "NETWORK");
+        assert!(empty.message.contains("HTTP 403"));
+        assert!(host.call("search", Some("x")).success);
+        server.join().unwrap();
     }
 
     /// CI downloads the official release archive pinned to a commit. All HTTP
