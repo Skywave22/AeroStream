@@ -195,7 +195,7 @@ jobs:
           }
 
   android:
-    needs: [dep-check, frb-codegen]
+    needs: [dep-check, frb-codegen, native-integration]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -276,7 +276,7 @@ jobs:
           path: build/app/outputs/flutter-apk/*.apk
 
   ios:
-    needs: [dep-check, frb-codegen]
+    needs: [dep-check, frb-codegen, native-integration]
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -319,7 +319,7 @@ jobs:
           path: build/ios/iphoneos/*.app
 
   windows:
-    needs: [dep-check, frb-codegen]
+    needs: [dep-check, frb-codegen, native-integration]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -362,7 +362,7 @@ jobs:
           path: build/windows/x64/runner/Release/*
 
   macos:
-    needs: [dep-check, frb-codegen]
+    needs: [dep-check, frb-codegen, native-integration]
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -407,7 +407,7 @@ jobs:
           path: build/macos/Build/Products/Release/*.app
 
   linux:
-    needs: [dep-check, frb-codegen]
+    needs: [dep-check, frb-codegen, native-integration]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
