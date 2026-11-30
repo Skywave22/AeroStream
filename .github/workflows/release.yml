@@ -33,12 +33,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          mapfile -t files < <(find artifacts -type f | sort)
+          # Zip each platform artifact into a single archive so the release
+          # is a handful of uploads instead of hundreds of individual files
+          # (which is what triggered GitHub secondary rate limits before).
+          mkdir -p bundles
+          for dir in artifacts/*/; do
+            name="$(basename "$dir")"
+            (cd "$dir" && zip -qr "../../bundles/${name}.zip" .)
+          done
+          mapfile -t files < <(find bundles -type f | sort)
           if [ ${#files[@]} -eq 0 ]; then
-            echo "::error::no artifact files found under artifacts/"
+            echo "::error::no artifact bundles found under bundles/"
             exit 1
           fi
-          echo "publishing ${#files[@]} files for tag $TAG"
+          echo "publishing ${#files[@]} bundles for tag $TAG"
           for attempt in $(seq 1 8); do
             if ! gh release view "$TAG" >/dev/null 2>&1; then
               if ! gh release create "$TAG" --verify-tag --generate-notes; then
@@ -48,6 +56,9 @@ jobs:
               fi
             fi
             if gh release upload "$TAG" "${files[@]}" --clobber; then
+              # Ensure the release is actually published, not left as a draft
+              # (a prior partial run can leave a draft behind).
+              gh release edit "$TAG" --draft=false || true
               echo "::notice::release $TAG published (attempt $attempt)"
               exit 0
             fi
