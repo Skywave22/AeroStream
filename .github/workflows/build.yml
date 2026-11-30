@@ -61,12 +61,20 @@ jobs:
           }
           echo "::notice::flutter create OK"
       # Fails only on analyzer errors; infos/warnings stay visible but green.
+      # On failure print just the `error •` lines (annotations cap at 64KB,
+      # a wall of infos used to push the real errors out of view).
       - name: flutter analyze
         shell: bash
         run: |
           set -o pipefail
           flutter analyze --no-fatal-infos --no-fatal-warnings 2>&1 | tee /tmp/analyze.log || {
-            echo "::error::flutter analyze FAILED:$(tail -n 60 /tmp/analyze.log | sed 's/$/%0A/' | tr -d '\n')"
+            echo "::error::flutter analyze FAILED"
+            errs=$(grep -E "error •" /tmp/analyze.log || true)
+            if [ -n "$errs" ]; then
+              printf '%s\n' "$errs" | sed 's/$/%0A/' | tr -d '\n'
+            else
+              tail -n 30 /tmp/analyze.log | sed 's/$/%0A/' | tr -d '\n'
+            fi
             exit 1
           }
           echo "::notice::analyze OK"
