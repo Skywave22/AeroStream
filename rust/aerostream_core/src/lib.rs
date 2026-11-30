@@ -4,7 +4,7 @@
 // helpers to the Flutter UI through flutter_rust_bridge.
 //
 // NOTE: use `//`, not `//!` — flutter_rust_bridge codegen PREPENDS
-// `mod frb_generated;` to this file, which would turn inner doc comments
+// a generated module declaration to this file, which would turn inner doc comments
 // into E0753 errors ("inner doc comment in invalid context").
 
 pub mod api;

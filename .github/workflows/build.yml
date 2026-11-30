@@ -137,8 +137,8 @@ jobs:
           }
           # Safety net: ensure the generated module is compiled into the crate
           # (missing mod = wire symbols absent = FFI lookup failure at runtime).
-          grep -q "mod frb_generated" rust/aerostream_core/src/lib.rs || echo 'mod frb_generated;' >> rust/aerostream_core/src/lib.rs
-          echo "::notice::codegen OK:$(ls lib/src/rust/ | tr '\n' ' '); mod injected: $(grep -c 'mod frb_generated' rust/aerostream_core/src/lib.rs)"
+          grep -Eq '^[[:space:]]*mod[[:space:]]+frb_generated[[:space:]]*;' rust/aerostream_core/src/lib.rs || echo 'mod frb_generated;' >> rust/aerostream_core/src/lib.rs
+          echo "::notice::codegen OK:$(ls lib/src/rust/ | tr '\n' ' '); generated bridge module present"
       - uses: actions/upload-artifact@v4
         with:
           name: frb-generated
