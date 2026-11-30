@@ -24,6 +24,8 @@ A new Flutter FFI plugin project.
 
   # Flutter.framework does not contain a i386 slice.
   s.pod_target_xcconfig = { 'DEFINES_MODULE' => 'YES', 'EXCLUDED_ARCHS[sdk=iphonesimulator*]' => 'i386' }
+  # zip's default codecs use system bzip2 and liblzma on Apple platforms.
+  s.libraries = 'bz2', 'lzma'
   s.swift_version = '5.0'
 
   s.script_phase = {
