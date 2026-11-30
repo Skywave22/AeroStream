@@ -68,13 +68,14 @@ jobs:
         run: |
           set -o pipefail
           flutter analyze --no-fatal-infos --no-fatal-warnings 2>&1 | tee /tmp/analyze.log || {
-            echo "::error::flutter analyze FAILED"
-            errs=$(grep -E "error •" /tmp/analyze.log || true)
-            if [ -n "$errs" ]; then
-              printf '%s\n' "$errs" | sed 's/$/%0A/' | tr -d '\n'
-            else
-              tail -n 30 /tmp/analyze.log | sed 's/$/%0A/' | tr -d '\n'
+            # Only the ::error:: line itself lands in the annotation — embed
+            # the detail in it (annotations also cap at 64KB, hence error-lines
+            # only rather than the full wall of deprecation infos).
+            detail=$(grep -E "error •" /tmp/analyze.log || true)
+            if [ -z "$detail" ]; then
+              detail=$(tail -n 30 /tmp/analyze.log)
             fi
+            echo "::error::flutter analyze FAILED:$(printf '%s' "$detail" | sed 's/$/%0A/' | tr -d '\n')"
             exit 1
           }
           echo "::notice::analyze OK"
