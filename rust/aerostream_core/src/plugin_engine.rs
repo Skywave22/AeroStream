@@ -776,4 +776,43 @@ mod tests {
         assert_eq!(host.call("search", Some("x")).message, "offline");
         assert!(!host.call("getHome", None).success);
     }
+
+    /// CI downloads the official release archive pinned to a commit. All HTTP
+    /// responses are local fixtures; no third-party site is contacted.
+    #[test]
+    fn official_yts_archive_home_search_and_details() {
+        let path = match std::env::var("AERO_TEST_YTS_SKY") {
+            Ok(path) => path,
+            Err(_) => return, // The CI job provides the pinned archive.
+        };
+        let bytes = std::fs::read(path).unwrap();
+        let (mut manifest, script) = unpack_sky(&bytes).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        manifest.base_url = base.clone();
+        let movie_url = format!("{base}/movies/mock-2024");
+        let body = json!({"status":"ok", "data":{"movies":[{
+            "title":"Mock Movie", "url":movie_url, "slug":"mock-2024", "year":2024, "rating":8
+        }]}}).to_string();
+        let server = std::thread::spawn(move || {
+            for _ in 0..6 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0; 8192];
+                let _ = stream.read(&mut request).unwrap();
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+            }
+        });
+        let host = PluginHost::new(manifest, &script).expect("load official plugin");
+        let home = host.call("getHome", None);
+        assert!(home.success, "home: {}", home.message);
+        assert_eq!(home.data.unwrap()["Latest Movies"][0]["title"], "Mock Movie");
+        let search = host.call("search", Some("mock"));
+        assert!(search.success, "search: {}", search.message);
+        assert_eq!(search.data.unwrap()[0]["title"], "Mock Movie");
+        let details = host.call("load", Some(&format!("{base}/movies/mock-2024")));
+        assert!(details.success, "details: {}", details.message);
+        assert_eq!(details.data.unwrap()["episodes"][0]["name"], "Full Movie");
+        server.join().unwrap();
+    }
+
 }

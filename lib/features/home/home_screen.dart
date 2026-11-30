@@ -107,6 +107,13 @@ class _PluginRailsState extends ConsumerState<_PluginRails> {
     _home = ref.read(pluginEngineProvider).getHome(widget.plugin);
   }
   @override
+  void didUpdateWidget(covariant _PluginRails oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.plugin != widget.plugin) {
+      _home = ref.read(pluginEngineProvider).getHome(widget.plugin);
+    }
+  }
+  @override
   Widget build(BuildContext context) {
     return FutureBuilder<Map<String, List<MultimediaItem>>>(
       future: _home,

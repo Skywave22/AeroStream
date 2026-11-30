@@ -18,7 +18,11 @@ jobs:
       - name: libclang (rquickjs bindgen)
         run: sudo apt-get update && sudo apt-get install -y libclang-dev
       - uses: dtolnay/rust-toolchain@stable
+      - name: Fetch pinned SkyStream YTS test archive
+        run: curl --fail --location --retry 3 -o /tmp/skystream-yts.sky https://raw.githubusercontent.com/akashdh11/skystream-plugins/6cf3f29a5cb1057e1bd14e618a9783907a49907e/dist/dev.akash.stars.yts.sky
       - name: cargo test
+        env:
+          AERO_TEST_YTS_SKY: /tmp/skystream-yts.sky
         working-directory: rust
         shell: bash
         run: |
