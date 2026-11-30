@@ -117,6 +117,20 @@ jobs:
           java-version: '17'
       - name: libclang (rquickjs bindgen for Android triples)
         run: sudo apt-get update && sudo apt-get install -y libclang-dev
+      - name: bindgen sysroot (NDK)
+        # rquickjs-sys' bindgen passes only --target to libclang — without
+        # an NDK sysroot it falls back to host /usr/include and dies on
+        # bits/libc-header-start.h. bindgen 0.69 honors
+        # BINDGEN_EXTRA_CLANG_ARGS (documented: --sysroot=...).
+        run: |
+          NDK_DIR="${ANDROID_NDK_ROOT:-$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -1)}"
+          SYSROOT="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          if [ ! -d "$SYSROOT" ]; then
+            echo "::error::NDK sysroot not found (NDK_DIR=$NDK_DIR)"
+            exit 1
+          fi
+          echo "BINDGEN_EXTRA_CLANG_ARGS=--sysroot=$SYSROOT" >> "$GITHUB_ENV"
+          echo "::notice::bindgen sysroot=$SYSROOT"
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
