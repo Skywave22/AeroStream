@@ -15,11 +15,21 @@ class HomeScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final plugins = ref.watch(installedPluginsProvider);
     final enabled = plugins.where((p) => p.enabled).toList();
+    final selectedId = ref.watch(selectedProviderProvider);
+    final matches = enabled.where((p) => p.manifest.packageName == selectedId);
+    final selected = matches.isEmpty ? null : matches.first;
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('AeroStream', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 22)),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.search_rounded),
+            tooltip: 'Search selected provider',
+            onPressed: selected == null ? null : () => context.push(
+              '/provider-search?provider=${Uri.encodeComponent(selected.manifest.packageName)}',
+            ),
+          ),
           IconButton(
             icon: const Icon(Icons.extension_rounded),
             tooltip: 'Extensions',
@@ -29,10 +39,23 @@ class HomeScreen extends ConsumerWidget {
       ),
       body: enabled.isEmpty
           ? const _EmptyHome()
-          : ListView.builder(
-              itemCount: enabled.length,
-              itemBuilder: (_, i) => _PluginRails(plugin: enabled[i]),
-            ),
+          : Column(children: [
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: DropdownButtonFormField<String>(
+                  value: selected?.manifest.packageName,
+                  decoration: const InputDecoration(labelText: 'Select provider'),
+                  hint: const Text('Select provider'),
+                  items: [for (final p in enabled) DropdownMenuItem(
+                    value: p.manifest.packageName, child: Text(p.manifest.name),
+                  )],
+                  onChanged: (value) => ref.read(selectedProviderProvider.notifier).select(value),
+                ),
+              ),
+              Expanded(child: selected == null
+                  ? const Center(child: Text('Select a provider to browse its content.'))
+                  : _PluginRails(key: ValueKey(selected.manifest.packageName), plugin: selected)),
+            ]),
     );
   }
 }
@@ -68,15 +91,25 @@ class _EmptyHome extends StatelessWidget {
   }
 }
 
-class _PluginRails extends ConsumerWidget {
-  const _PluginRails({required this.plugin});
+class _PluginRails extends ConsumerStatefulWidget {
+  const _PluginRails({super.key, required this.plugin});
   final InstalledPlugin plugin;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final engine = ref.watch(pluginEngineProvider);
+  ConsumerState<_PluginRails> createState() => _PluginRailsState();
+}
+
+class _PluginRailsState extends ConsumerState<_PluginRails> {
+  late Future<Map<String, List<MultimediaItem>>> _home;
+  @override
+  void initState() {
+    super.initState();
+    _home = ref.read(pluginEngineProvider).getHome(widget.plugin);
+  }
+  @override
+  Widget build(BuildContext context) {
     return FutureBuilder<Map<String, List<MultimediaItem>>>(
-      future: engine.getHome(plugin),
+      future: _home,
       builder: (context, snap) {
         if (snap.connectionState == ConnectionState.waiting) {
           return const Padding(
@@ -88,17 +121,19 @@ class _PluginRails extends ConsumerWidget {
         if (data.isEmpty) {
           return ListTile(
             leading: const Icon(Icons.cloud_off_rounded),
-            title: Text(plugin.manifest.name),
-            subtitle: Text(snap.error?.toString() ?? 'No content returned'),
+            title: Text(widget.plugin.manifest.name),
+            subtitle: Text(snap.error?.toString() ?? 'No content returned by this provider.'),
+            trailing: IconButton(icon: const Icon(Icons.refresh), tooltip: 'Retry',
+              onPressed: () => setState(() => _home = ref.read(pluginEngineProvider).getHome(widget.plugin))),
           );
         }
-        final trending = data['Trending'] ?? data.values.first;
-        final categories = data.keys.where((k) => k != 'Trending').toList();
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        final trendingKey = data.containsKey('Trending') ? 'Trending' : data.keys.first;
+        final trending = data[trendingKey]!;
+        final categories = data.keys.where((k) => k != trendingKey).toList();
+        return ListView(
           children: [
-            _HeroCarousel(items: trending),
-            for (final cat in categories) _PosterRail(title: cat, items: data[cat]!),
+            _HeroCarousel(items: trending, provider: widget.plugin.manifest.packageName),
+            for (final cat in categories) _PosterRail(title: cat, items: data[cat]!, provider: widget.plugin.manifest.packageName),
           ],
         );
       },
@@ -107,7 +142,8 @@ class _PluginRails extends ConsumerWidget {
 }
 
 class _HeroCarousel extends StatelessWidget {
-  const _HeroCarousel({required this.items});
+  const _HeroCarousel({required this.items, required this.provider});
+  final String provider;
   final List<MultimediaItem> items;
 
   @override
@@ -121,7 +157,7 @@ class _HeroCarousel extends StatelessWidget {
         itemBuilder: (_, i) {
           final item = items[i];
           return GestureDetector(
-            onTap: () => context.push('/details/${Uri.encodeComponent(item.url)}'),
+            onTap: () => context.push('/details/${Uri.encodeComponent(item.url)}?provider=${Uri.encodeComponent(provider)}'),
             child: Stack(
               fit: StackFit.expand,
               children: [
@@ -176,7 +212,8 @@ class _HeroCarousel extends StatelessWidget {
 }
 
 class _PosterRail extends StatelessWidget {
-  const _PosterRail({required this.title, required this.items});
+  const _PosterRail({required this.title, required this.items, required this.provider});
+  final String provider;
   final String title;
   final List<MultimediaItem> items;
 
@@ -197,7 +234,7 @@ class _PosterRail extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 20),
             itemCount: items.length,
             separatorBuilder: (_, __) => const SizedBox(width: 12),
-            itemBuilder: (_, i) => _PosterCard(item: items[i]),
+            itemBuilder: (_, i) => _PosterCard(item: items[i], provider: provider),
           ),
         ),
       ],
@@ -206,13 +243,14 @@ class _PosterRail extends StatelessWidget {
 }
 
 class _PosterCard extends StatelessWidget {
-  const _PosterCard({required this.item});
+  const _PosterCard({required this.item, required this.provider});
+  final String provider;
   final MultimediaItem item;
 
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
-      onTap: () => context.push('/details/${Uri.encodeComponent(item.url)}'),
+      onTap: () => context.push('/details/${Uri.encodeComponent(item.url)}?provider=${Uri.encodeComponent(provider)}'),
       child: SizedBox(
         width: 120,
         child: Column(

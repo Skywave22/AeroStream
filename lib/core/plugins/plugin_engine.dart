@@ -99,7 +99,8 @@ class PluginEngine {
 
   Future<Map<String, List<MultimediaItem>>> getHome(InstalledPlugin plugin) async {
     final res = await call(plugin, 'getHome');
-    if (!res.success || res.data is! Map) return {};
+    _checkResult(res);
+    if (res.data is! Map) throw const FormatException('Invalid home response');
     final data = Map<String, dynamic>.from(res.data as Map);
     return data.map(
       (k, v) => MapEntry(
@@ -113,7 +114,8 @@ class PluginEngine {
 
   Future<List<MultimediaItem>> search(InstalledPlugin plugin, String query) async {
     final res = await call(plugin, 'search', query);
-    if (!res.success || res.data is! List) return [];
+    _checkResult(res);
+    if (res.data is! List) throw const FormatException('Invalid search response');
     return (res.data as List)
         .map((e) => MultimediaItem.fromJson(Map<String, dynamic>.from(e)))
         .toList();
@@ -121,16 +123,24 @@ class PluginEngine {
 
   Future<MultimediaItem?> load(InstalledPlugin plugin, String url) async {
     final res = await call(plugin, 'load', url);
-    if (!res.success || res.data is! Map) return null;
+    _checkResult(res);
+    if (res.data is! Map) throw const FormatException('Invalid details response');
     return MultimediaItem.fromJson(Map<String, dynamic>.from(res.data as Map));
   }
 
   Future<List<StreamResult>> loadStreams(InstalledPlugin plugin, String url) async {
     final res = await call(plugin, 'loadStreams', url);
-    if (!res.success || res.data is! List) return [];
+    _checkResult(res);
+    if (res.data is! List) throw const FormatException('Invalid streams response');
     return (res.data as List)
         .map((e) => StreamResult.fromJson(Map<String, dynamic>.from(e)))
         .toList();
+  }
+
+  void _checkResult(PluginResult<dynamic> result) {
+    if (!result.success) {
+      throw PluginException(result.errorCode, result.message);
+    }
   }
 
   /// Download a `.sky` file and return its local path.
@@ -146,6 +156,31 @@ class PluginEngine {
     return path;
   }
 }
+
+class PluginException implements Exception {
+  const PluginException(this.code, this.message);
+  final String code;
+  final String message;
+  @override
+  String toString() => message.isNotEmpty ? message : 'Plugin error: $code';
+}
+
+/// Selected Home provider is persisted by package name, not display name.
+class SelectedProviderNotifier extends StateNotifier<String?> {
+  SelectedProviderNotifier() : super(_load());
+  static String? _load() {
+    try { return Hive.box('plugins').get('selectedProvider') as String?; }
+    catch (_) { return null; }
+  }
+  void select(String? packageName) {
+    state = packageName;
+    try { Hive.box('plugins').put('selectedProvider', packageName); } catch (_) {}
+  }
+}
+
+final selectedProviderProvider = StateNotifierProvider<SelectedProviderNotifier, String?>(
+  (ref) => SelectedProviderNotifier(),
+);
 
 final pluginEngineProvider = Provider<PluginEngine>((ref) {
   return PluginEngine(Dio());
@@ -174,7 +209,7 @@ class InstalledPluginsNotifier extends StateNotifier<List<InstalledPlugin>> {
   }
 
   void add(InstalledPlugin plugin) {
-    state = [...state, plugin];
+    state = [...state.where((p) => p.manifest.packageName != plugin.manifest.packageName), plugin];
     _persist();
   }
 

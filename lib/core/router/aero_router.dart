@@ -44,8 +44,9 @@ final aeroRouter = GoRouter(
     ),
     GoRoute(
       path: '/details/:url',
-      builder: (_, state) => DetailsScreen(url: state.pathParameters['url']!),
+      builder: (_, state) => DetailsScreen(url: state.pathParameters['url']!, providerId: state.uri.queryParameters['provider']),
     ),
+    GoRoute(path: '/provider-search', builder: (_, state) => SearchScreen(providerId: state.uri.queryParameters['provider'])),
     GoRoute(
       path: '/player',
       builder: (_, state) => PlayerScreen(

@@ -57,11 +57,9 @@ class _ExtensionsScreenState extends ConsumerState<ExtensionsScreen> {
     try {
       final engine = ref.read(pluginEngineProvider);
       final path = await engine.downloadSky(url, manifest.packageName);
-      final installed = ref.read(installedPluginsProvider);
-      ref.read(installedPluginsProvider.notifier).state = [
-        ...installed,
+      ref.read(installedPluginsProvider.notifier).add(
         InstalledPlugin(manifest: manifest, skyPath: path, repoUrl: _urlController.text.trim()),
-      ];
+      );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('${manifest.name} installed')),

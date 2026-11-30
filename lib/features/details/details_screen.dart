@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -9,15 +11,16 @@ import '../../core/theme/aero_theme.dart';
 
 /// Details: backdrop, metadata, episodes, and source resolution.
 class DetailsScreen extends ConsumerWidget {
-  const DetailsScreen({super.key, required this.url});
+  const DetailsScreen({super.key, required this.url, this.providerId});
   final String url;
+  final String? providerId;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final plugins = ref.watch(installedPluginsProvider).where((p) => p.enabled).toList();
+    final plugins = ref.watch(installedPluginsProvider).where((p) => p.enabled && (providerId == null || p.manifest.packageName == providerId)).toList();
     return Scaffold(
       body: plugins.isEmpty
-          ? const Center(child: Text('Install a plugin first.'))
+          ? const Center(child: Text('The provider is not available. Install or enable it in Extensions.'))
           : FutureBuilder<MultimediaItem?>(
               future: _loadFirst(ref, plugins, url),
               builder: (context, snap) {
@@ -42,7 +45,9 @@ class DetailsScreen extends ConsumerWidget {
       try {
         final item = await engine.load(plugin, url);
         if (item != null) return item.copyWithProvider(plugin.manifest.name);
-      } catch (_) {}
+      } catch (e) {
+        if (plugins.length == 1) rethrow;
+      }
     }
     return null;
   }
@@ -88,6 +93,7 @@ class _DetailsBodyState extends ConsumerState<_DetailsBody> {
       setState(() {
         _resolving = false;
         _streams = const [];
+        _error ??= 'No playable sources returned by this provider.';
       });
     }
   }
@@ -163,9 +169,15 @@ class _DetailsBodyState extends ConsumerState<_DetailsBody> {
                       title: Text(s.source),
                       subtitle: Text(s.quality.isEmpty ? 'Auto' : s.quality),
                       trailing: const Icon(Icons.chevron_right_rounded),
-                      onTap: () => context.push(
-                        '/player?url=${Uri.encodeComponent(s.url)}&title=${Uri.encodeComponent(item.title)}',
-                      ),
+                      onTap: () {
+                        if (s.url.startsWith('magnet:') || s.url.toLowerCase().contains('.torrent')) {
+                          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Torrent and magnet sources are not supported by the built-in players.')));
+                          return;
+                        }
+                        context.push(
+                        '/player?url=${Uri.encodeComponent(s.url)}&title=${Uri.encodeComponent(item.title)}&headers=${Uri.encodeComponent(jsonEncode(s.headers))}',
+                      );
+                      },
                     ),
                 ],
                 if (item.episodes.isNotEmpty) ...[

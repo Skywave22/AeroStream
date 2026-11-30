@@ -221,7 +221,7 @@ const BRIDGE_JS: &str = r##"
   // ── P.A.C.K.E.R. unpacker (ported from SkyStream js_unpacker.dart) ────
   function __unbaseFactory(radix) {
     var alphabet62 = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
-    var alphabet95 = ' !"#$%&\\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~';
+    var alphabet95 = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
     var alphabet = null;
     if (radix > 36) {
       if (radix < 62) alphabet = alphabet62.substring(0, radix);
@@ -366,7 +366,7 @@ const BRIDGE_JS: &str = r##"
       args.push(dispatch);
       var res = fn.apply(null, args);
       if (res && (typeof res.then === 'function' || res instanceof Promise)) {
-        res.then(dispatch, function (err) { dispatchError(err); });
+        res.then(function (value) { if (value !== undefined) dispatch(value); }, function (err) { dispatchError(err); });
       } else if (res !== undefined) {
         dispatch(res);
       }
@@ -563,9 +563,18 @@ impl PluginHost {
                 });
 
             let _: Value = ctx.eval(BRIDGE_JS).map_err(|e| e.to_string())?;
-            let _: Value = ctx
-                .eval(js_source)
-                .map_err(|e| format!("plugin load: {e}"))?;
+            // Capture classic top-level function/const exports as well as plugins
+            // which explicitly assign globalThis (as current SkyStream plugins do).
+            let wrapped = format!(r#"(function() {{
+{js_source}
+;for (const [name, fn] of Object.entries({{
+  getHome: typeof getHome !== 'undefined' ? getHome : globalThis.getHome,
+  search: typeof search !== 'undefined' ? search : globalThis.search,
+  load: typeof load !== 'undefined' ? load : globalThis.load,
+  loadStreams: typeof loadStreams !== 'undefined' ? loadStreams : globalThis.loadStreams
+}})) if (typeof fn === 'function') globalThis[name] = fn;
+}})();"#);
+            let _: Value = ctx.eval(wrapped).map_err(|e| format!("plugin load: {e}"))?;
             Ok(())
         })?;
 
@@ -701,4 +710,70 @@ pub fn bridge_info() -> JsonValue {
                     "setInterval", "btoa", "atob", "URL",
                     "MultimediaItem", "Episode", "StreamResult"]
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    fn manifest(base_url: String) -> PluginManifest {
+        PluginManifest { package_name: "test.fixture".into(), name: "Fixture".into(), version: 1, base_url, ..Default::default() }
+    }
+
+    #[test]
+    fn callback_and_promise_plugins_execute() {
+        let host = PluginHost::new(manifest("https://example.test".into()), r#"
+          async function getHome(cb) {
+            await Promise.resolve();
+            cb({success:true, data:{Trending:[new MultimediaItem({title:'Example',url:manifest.baseUrl})]}});
+          }
+          const search = async (q) => ({success:true, data:[{title:q,url:'https://example.test'}]});
+          function load(url, cb) { setTimeout(() => cb({success:true,data:{title:'Details',url}}), 1); }
+          function loadStreams(url, cb) { cb({success:true,data:[new StreamResult({url,headers:{Referer:'test'}})]}); }
+        "#).expect("bridge and plugin compile");
+        let home = host.call("getHome", None);
+        assert!(home.success, "{}", home.message);
+        assert_eq!(home.data.unwrap()["Trending"][0]["url"], "https://example.test");
+        assert_eq!(host.call("search", Some("hello")).data.unwrap()[0]["title"], "hello");
+        assert_eq!(host.call("load", Some("https://example.test/movie")).data.unwrap()["title"], "Details");
+        assert_eq!(host.call("loadStreams", Some("https://example.test/video.m3u8")).data.unwrap()[0]["headers"]["Referer"], "test");
+    }
+
+    #[test]
+    fn skystream_style_http_and_global_exports() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 8192];
+            let n = stream.read(&mut request).unwrap();
+            let req = String::from_utf8_lossy(&request[..n]).to_lowercase();
+            assert!(req.contains("x-fixture: yes"), "{req}");
+            let body = r#"{"status":"ok","data":{"movies":[{"title":"Mock Movie","url":"https://example.test/movies/mock"}]}}"#;
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+        });
+        let host = PluginHost::new(manifest(base), r#"
+          (function() {
+            async function getHome(cb) {
+              const res = await http_get(manifest.baseUrl + '/api/v2/list_movies.json', {headers:{'X-Fixture':'yes'}});
+              const json = JSON.parse(res.body);
+              cb({success:true,data:{'Latest Movies':json.data.movies.map(m => new MultimediaItem(m))}});
+            }
+            globalThis.getHome = getHome;
+          })();
+        "#).expect("bridge and plugin compile");
+        let home = host.call("getHome", None);
+        assert!(home.success, "{}", home.message);
+        assert_eq!(home.data.unwrap()["Latest Movies"][0]["title"], "Mock Movie");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn invalid_and_missing_functions_return_errors() {
+        let host = PluginHost::new(manifest(String::new()), "function search(q, cb) { cb({success:false,errorCode:'OFFLINE',message:'offline'}); }").unwrap();
+        assert_eq!(host.call("search", Some("x")).message, "offline");
+        assert!(!host.call("getHome", None).success);
+    }
 }

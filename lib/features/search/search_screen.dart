@@ -5,11 +5,11 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/plugins/plugin_engine.dart';
 import '../../core/plugins/plugin_models.dart';
-import '../../core/theme/aero_theme.dart';
 
-/// Unified search across every installed plugin.
+/// The bottom tab searches all enabled providers; Home opens a scoped search.
 class SearchScreen extends ConsumerStatefulWidget {
-  const SearchScreen({super.key});
+  const SearchScreen({super.key, this.providerId});
+  final String? providerId;
   @override
   ConsumerState<SearchScreen> createState() => _SearchScreenState();
 }
@@ -18,7 +18,9 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   final _controller = TextEditingController();
   String _query = '';
   bool _searching = false;
+  int _request = 0;
   final Map<String, List<MultimediaItem>> _results = {};
+  final Map<String, String> _errors = {};
 
   @override
   void dispose() {
@@ -29,105 +31,81 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   Future<void> _run() async {
     final q = _controller.text.trim();
     if (q.isEmpty) return;
+    final request = ++_request;
+    final plugins = ref.read(installedPluginsProvider).where((p) => p.enabled &&
+        (widget.providerId == null || p.manifest.packageName == widget.providerId)).toList();
     setState(() {
       _query = q;
-      _searching = true;
+      _searching = plugins.isNotEmpty;
       _results.clear();
+      _errors.clear();
     });
     final engine = ref.read(pluginEngineProvider);
-    final plugins = ref.read(installedPluginsProvider).where((p) => p.enabled);
-    for (final plugin in plugins) {
+    await Future.wait(plugins.map((plugin) async {
       try {
         final items = await engine.search(plugin, q);
-        if (!mounted) return;
-        setState(() => _results[plugin.manifest.name] = items);
-      } catch (_) {
-        // Keep going — one broken plugin must not kill the search.
+        if (mounted && request == _request) {
+          setState(() => _results[plugin.manifest.packageName] = items);
+        }
+      } catch (e) {
+        if (mounted && request == _request) {
+          setState(() => _errors[plugin.manifest.packageName] = e.toString());
+        }
       }
-    }
-    if (mounted) setState(() => _searching = false);
+    }));
+    if (mounted && request == _request) setState(() => _searching = false);
   }
 
   @override
   Widget build(BuildContext context) {
+    final plugins = ref.watch(installedPluginsProvider).where((p) => p.enabled &&
+        (widget.providerId == null || p.manifest.packageName == widget.providerId)).toList();
     return Scaffold(
-      appBar: AppBar(title: const Text('Search')),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: TextField(
-              controller: _controller,
-              textInputAction: TextInputAction.search,
-              onSubmitted: (_) => _run(),
-              decoration: InputDecoration(
-                hintText: 'Search movies, series, anime…',
-                prefixIcon: const Icon(Icons.search_rounded),
-                suffixIcon: IconButton(
-                  icon: const Icon(Icons.arrow_forward_rounded),
-                  onPressed: _run,
-                ),
-              ),
+      appBar: AppBar(title: Text(widget.providerId == null ? 'Search' :
+          plugins.isEmpty ? 'Provider search' : 'Search ${plugins.first.manifest.name}')),
+      body: Column(children: [
+        Padding(
+          padding: const EdgeInsets.all(16),
+          child: TextField(
+            controller: _controller,
+            textInputAction: TextInputAction.search,
+            onSubmitted: (_) => _run(),
+            decoration: InputDecoration(
+              hintText: 'Search movies, series, anime…',
+              prefixIcon: const Icon(Icons.search_rounded),
+              suffixIcon: IconButton(icon: const Icon(Icons.arrow_forward_rounded), onPressed: _run),
             ),
           ),
-          if (_searching) const LinearProgressIndicator(minHeight: 2),
-          Expanded(
-            child: _query.isEmpty
-                ? const Center(child: Text('Type to search across all plugins.'))
-                : ListView(
-                    children: [
-                      for (final entry in _results.entries) ...[
+        ),
+        if (_searching) const LinearProgressIndicator(minHeight: 2),
+        Expanded(child: plugins.isEmpty
+            ? const Center(child: Text('No enabled provider available. Install or enable one in Extensions.'))
+            : _query.isEmpty
+                ? Center(child: Text(widget.providerId == null
+                    ? 'Type to search across all plugins.' : 'Type to search this provider.'))
+                : ListView(children: [
+                    for (final plugin in plugins)
+                      if (_results.containsKey(plugin.manifest.packageName) || _errors.containsKey(plugin.manifest.packageName)) ...[
                         Padding(
                           padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
-                          child: Text(entry.key,
-                              style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+                          child: Text(plugin.manifest.name, style: Theme.of(context).textTheme.titleMedium),
                         ),
-                        if (entry.value.isEmpty)
-                          const ListTile(title: Text('No results'), subtitle: Text('Try another query.')),
-                        SizedBox(
-                          height: 190,
-                          child: ListView.separated(
-                            scrollDirection: Axis.horizontal,
-                            padding: const EdgeInsets.symmetric(horizontal: 20),
-                            itemCount: entry.value.length,
-                            separatorBuilder: (_, __) => const SizedBox(width: 12),
-                            itemBuilder: (_, i) {
-                              final item = entry.value[i];
-                              return GestureDetector(
-                                onTap: () => context.push('/details/${Uri.encodeComponent(item.url)}'),
-                                child: SizedBox(
-                                  width: 110,
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      ClipRRect(
-                                        borderRadius: BorderRadius.circular(AeroRadius.md),
-                                        child: AspectRatio(
-                                          aspectRatio: 2 / 3,
-                                          child: CachedNetworkImage(
-                                            imageUrl: item.posterUrl,
-                                            fit: BoxFit.cover,
-                                            errorWidget: (_, __, ___) =>
-                                                const ColoredBox(color: AeroColors.surfaceAlt),
-                                          ),
-                                        ),
-                                      ),
-                                      const SizedBox(height: 6),
-                                      Text(item.title, maxLines: 2, overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                                    ],
-                                  ),
-                                ),
-                              );
-                            },
-                          ),
-                        ),
+                        if (_errors.containsKey(plugin.manifest.packageName))
+                          ListTile(title: const Text('Search failed'), subtitle: Text(_errors[plugin.manifest.packageName]!))
+                        else if (_results[plugin.manifest.packageName]!.isEmpty)
+                          const ListTile(title: Text('No results'), subtitle: Text('Try another query.'))
+                        else
+                          for (final item in _results[plugin.manifest.packageName]!)
+                            ListTile(
+                              leading: item.posterUrl.isEmpty ? const Icon(Icons.movie) :
+                                CachedNetworkImage(imageUrl: item.posterUrl, width: 45, fit: BoxFit.cover,
+                                  errorWidget: (_, __, ___) => const Icon(Icons.movie)),
+                              title: Text(item.title),
+                              onTap: () => context.push('/details/${Uri.encodeComponent(item.url)}?provider=${Uri.encodeComponent(plugin.manifest.packageName)}'),
+                            ),
                       ],
-                    ],
-                  ),
-          ),
-        ],
-      ),
+                  ])),
+      ]),
     );
   }
 }

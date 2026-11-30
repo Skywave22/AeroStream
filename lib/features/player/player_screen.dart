@@ -44,15 +44,25 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   }
 
   Future<void> _start() async {
-    final player = ref.read(aeroPlayerProvider);
+    final player = switch (ref.read(playerEngineProvider)) {
+      PlayerEngineKind.vlc => VlcAeroPlayer(),
+      PlayerEngineKind.mpv => MpvAeroPlayer(),
+    };
     _player = player;
-    await player.init();
-    _sub = player.states.listen((s) {
-      if (mounted) setState(() => _state = s);
-    });
-    await player.open(widget.url, _headers);
-    await WakelockPlus.enable();
-    _scheduleHide();
+    try {
+      await player.init();
+      if (!mounted) return;
+      _sub = player.states.listen((s) {
+        if (mounted) setState(() => _state = s);
+      });
+      setState(() {});
+      await player.open(widget.url, _headers);
+      if (!mounted) return;
+      await WakelockPlus.enable();
+      _scheduleHide();
+    } catch (e) {
+      if (mounted) setState(() => _state = _state.copyWith(isBuffering: false, error: e.toString()));
+    }
   }
 
   void _scheduleHide() {

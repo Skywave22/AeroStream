@@ -18,6 +18,15 @@ jobs:
       - name: libclang (rquickjs bindgen)
         run: sudo apt-get update && sudo apt-get install -y libclang-dev
       - uses: dtolnay/rust-toolchain@stable
+      - name: cargo test
+        working-directory: rust
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --lib 2>&1 | tee /tmp/rusttest.log || {
+            echo "::error::cargo test failed:$(tail -n 60 /tmp/rusttest.log | sed 's/$/%0A/' | tr -d '\n')"
+            exit 1
+          }
       - name: cargo check
         working-directory: rust
         shell: bash
