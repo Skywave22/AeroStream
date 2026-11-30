@@ -6,11 +6,15 @@ description = "AeroStream Rust core: QuickJS plugin host, HTTP, HTML, crypto, M3
 license = "GPL-3.0-only"
 
 [lib]
-crate-type = ["cdylib", "rlib"]
+# staticlib is required by cargokit on iOS/macOS (force-load into the
+# app binary); cdylib for Android/Windows/Linux dynamic loading.
+crate-type = ["cdylib", "staticlib"]
 
 [dependencies]
 flutter_rust_bridge = { version = "2.7", features = ["chrono"] }
-rquickjs = { version = "0.8", features = ["futures", "parallel"] }
+# bindgen: rquickjs-sys ships no pregenerated bindings for Android or
+# iOS triples, so bindings are generated at build time (needs libclang).
+rquickjs = { version = "0.8", features = ["futures", "parallel", "bindgen"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip", "brotli", "socks"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 serde = { version = "1", features = ["derive"] }
@@ -31,7 +35,7 @@ tracing = "0.1"
 zip = "2"
 flate2 = "1"
 
-[profile.release]
-opt-level = "z"
-lto = true
-codegen-units = 1
+# `cfg(frb_expand)` is emitted by the flutter_rust_bridge attribute
+# macros; declare it so check-cfg does not warn.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }

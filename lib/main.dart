@@ -1,5 +1,9 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
+    show ExternalLibrary;
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:media_kit/media_kit.dart';
 
@@ -18,7 +22,19 @@ Future<void> main() async {
   // a structured error instead of crashing.
   try {
     await rust.RustLib.init();
-  } catch (_) {}
+  } catch (_) {
+    // iOS/macOS: cargokit force-loads the Rust staticlib into the main
+    // binary, so dlopen-style discovery (lib<stem>.dylib / <stem>.framework)
+    // finds nothing — retry with process-wide symbol lookup. A failed first
+    // attempt leaves no partial state, so init can be retried safely.
+    if (Platform.isIOS || Platform.isMacOS) {
+      try {
+        await rust.RustLib.init(
+          externalLibrary: ExternalLibrary.process(iKnowHowToUseIt: true),
+        );
+      } catch (_) {}
+    }
+  }
 
   await Hive.initFlutter();
   final settingsBox = await Hive.openBox('settings');

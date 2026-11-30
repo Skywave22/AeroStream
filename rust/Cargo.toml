@@ -1,3 +1,10 @@
 [workspace]
 members = ["aerostream_core"]
 resolver = "2"
+
+# Profiles must live at the workspace root (a member-level [profile.*]
+# is ignored with a warning).
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
